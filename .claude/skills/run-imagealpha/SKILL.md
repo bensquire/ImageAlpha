@@ -39,7 +39,8 @@ osascript -e 'tell application "System Events" to get UI elements enabled'
 ```
 
 This runs `make pngquant` (cargo), then `xcodebuild` for Debug with ad-hoc
-signing, and prints the app's path in DerivedData. Two kinds of output are
+signing and the release's `-Osize` (Debug's own `-Onone` is four times slower on
+a large image), and prints the app's path in DerivedData. Two kinds of output are
 noise: cargo's "profiles for the non root package will be ignored" warning,
 and xcodebuild's "multiple matching destinations" lines.
 
@@ -123,7 +124,7 @@ To discard unsaved changes, close the window and choose Don't Save:
 ## Run (human path)
 
 ```bash
-open "$(ls -d ~/Library/Developer/Xcode/DerivedData/ImageAlpha-*/Build/Products/Debug/ImageAlpha.app)"
+open "$(.claude/skills/run-imagealpha/driver.sh build | tail -1)"
 ```
 
 ## Test
@@ -151,6 +152,11 @@ lines; they're system noise.
   Event timeout, then fails with `User canceled. (-128)`, and the save sheet
   disappears with it. That's why `quit` clicks the Quit menu item instead.
   Exercise the quit sheet with `menu ImageAlpha "Quit ImageAlpha"`.
+- **Quitting with several unsaved documents shows a panel, not a sheet**, so
+  `sheet` can't answer it. It is a window of its own, with a "Discard Changes"
+  button. Dragging while it is up leaves Finder stuck mid-drag until Escape.
+- **Don't kill the app to reset it.** The next launch reopens its windows,
+  unsaved ones included. Quit, and discard.
 - **`open` straight after quitting can launch nothing.** Launch Services hands
   the request to the instance that's still exiting. `launch` waits until Launch
   Services reports the app gone.
@@ -166,6 +172,9 @@ lines; they're system noise.
 - **Points are `"x y"` strings.** zsh doesn't split an unquoted `$VAR` into
   words the way bash does, so `input.swift` splits each argument itself. Pass
   points quoted, as above.
+- **A drag must start slowly.** `input.swift` moves the first few points one at
+  a time. When its first move was a big one, Finder's list view never began the
+  drag.
 - **A drag must start in the frontmost app.** A first click on an inactive
   window only activates it. Call `finder` before `canvas`, since each brings
   its app forward.

@@ -6,17 +6,34 @@ VERSION = $(shell /usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" 
 DEVELOPMENT_TEAM ?=
 APP_PATH = $(BUILD_DIR)/ImageAlpha.app
 DMG_PATH = $(BUILD_DIR)/ImageAlpha-v$(VERSION).dmg
+# This checkout's own app, Debug or Release. Globbing DerivedData for
+# ImageAlpha-* matched every checkout's, and packaged another one's.
+built_app = $(shell xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configuration $(1) \
+	-showBuildSettings 2>/dev/null | sed -n 's/^ *BUILT_PRODUCTS_DIR = //p' | head -1)/ImageAlpha.app
+# Debug as the tests and the run-imagealpha driver build it; debug.xcconfig has
+# the reason for -Osize.
+TRIAL_FLAGS = -configuration Debug SWIFT_OPTIMIZATION_LEVEL=-Osize CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
 
-.PHONY: build debug release archive clean pngquant sign notarize dmg publish test lint format
+.PHONY: build debug trial release archive clean pngquant sign notarize dmg publish test lint format
 
 build: debug
 
+# libimagequant's repository ignores its Cargo.lock, so each build took whatever
+# crate versions were newest that day. Ours is copied in. To update it, run
+# `cargo update` there and copy the result back.
 pngquant:
+	cmp -s pngquant.Cargo.lock $(PNGQUANT_DIR)/Cargo.lock || cp pngquant.Cargo.lock $(PNGQUANT_DIR)/Cargo.lock
 	CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
-		cargo build --release --manifest-path $(PNGQUANT_DIR)/imagequant-sys/Cargo.toml
+		cargo build --locked --release --manifest-path $(PNGQUANT_DIR)/imagequant-sys/Cargo.toml
 
 debug:
 	xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configuration Debug build
+
+trial: pngquant
+	xcodebuild -project $(PROJECT) -scheme $(SCHEME) $(TRIAL_FLAGS) -quiet build
+
+app-path-%:
+	@echo "$(call built_app,$*)"
 
 release:
 ifdef DEVELOPMENT_TEAM
@@ -48,7 +65,8 @@ notarize:
 
 dmg: release
 	mkdir -p $(BUILD_DIR)
-	cp -R $(HOME)/Library/Developer/Xcode/DerivedData/ImageAlpha-*/Build/Products/Release/ImageAlpha.app $(BUILD_DIR)/
+	rm -rf $(APP_PATH)
+	cp -R "$(call built_app,Release)" $(APP_PATH)
 ifdef DEVELOPMENT_TEAM
 	$(MAKE) sign
 endif
@@ -74,8 +92,7 @@ format:
 	swift format --in-place --recursive *.swift Views ImageAlphaTests
 
 test: pngquant
-	xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configuration Debug \
-		CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= test
+	xcodebuild -project $(PROJECT) -scheme $(SCHEME) $(TRIAL_FLAGS) test
 
 clean:
 	xcodebuild -project $(PROJECT) -scheme $(SCHEME) clean

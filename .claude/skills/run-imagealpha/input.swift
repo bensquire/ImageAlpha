@@ -28,7 +28,13 @@ case ("drag", 4):
     pause(150)
     post(.leftMouseDown, at: start)
     pause(150)
-    // In steps, so the source sees a drag begin and the target sees it arrive.
+    // A point at a time to begin with: when the first move was a fortieth of
+    // the way, Finder's list view never started the drag.
+    for offset in 1...8 {
+        post(.leftMouseDragged, at: CGPoint(x: start.x + Double(offset), y: start.y))
+        pause(15)
+    }
+    // Then in steps, so the target sees it arrive.
     let steps = 40
     for step in 1...steps {
         let fraction = Double(step) / Double(steps)

@@ -9,8 +9,10 @@ RUN_DIR="${IMAGEALPHA_RUN_DIR:-${TMPDIR:-/tmp}/imagealpha-run}"
 SKILL_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROCESS_PATTERN='Debug/ImageAlpha.app/Contents/MacOS/ImageAlpha'
 
-app_path() {
-  ls -d "$HOME"/Library/Developer/Xcode/DerivedData/ImageAlpha-*/Build/Products/Debug/ImageAlpha.app 2>/dev/null | head -1
+# Asking takes a second, so once per command.
+APP=""
+find_app() {
+  [ -n "$APP" ] || APP="$(make -s app-path-Debug)"
 }
 
 app_pid() {
@@ -68,22 +70,20 @@ has_window() {
 # Launch Services must agree too: `open` straight after the process exits can
 # still be handed to the dying instance, and then nothing launches.
 not_running() {
-  [ -z "$(app_pid)" ] && [ "$(osascript -e "application \"$(app_path)\" is running")" = "false" ]
+  [ -z "$(app_pid)" ] && [ "$(osascript -e "application \"$APP\" is running")" = "false" ]
 }
 
 cmd_build() {
-  make pngquant >/dev/null
-  xcodebuild -project ImageAlpha.xcodeproj -scheme ImageAlpha -configuration Debug \
-    CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= build -quiet
-  app_path
+  make -s trial >/dev/null
+  find_app
+  echo "$APP"
 }
 
 cmd_launch() {
-  local app
-  app=$(app_path)
-  [ -n "$app" ] || { echo "No Debug build; run: driver.sh build" >&2; exit 1; }
+  find_app
+  [ -d "$APP" ] || { echo "No Debug build; run: driver.sh build" >&2; exit 1; }
   if [ -n "$(app_pid)" ]; then cmd_quit; fi
-  if [ $# -gt 0 ]; then open -a "$app" "$@"; else open "$app"; fi
+  if [ $# -gt 0 ]; then open -a "$APP" "$@"; else open "$APP"; fi
   wait_for 15 has_window || { echo "ImageAlpha launched but showed no window" >&2; exit 1; }
   echo "pid $(app_pid)"
 }
@@ -92,6 +92,9 @@ cmd_launch() {
 # blocks for its two-minute timeout when there are unsaved changes, then fails
 # ("User canceled", -128) and takes the save sheet down with it.
 cmd_quit() {
+  local pid
+  pid=$(require_pid)
+  APP=$(ps -ww -o comm= -p "$pid" | sed 's|/Contents/MacOS/ImageAlpha$||')
   as_process '
       set frontmost to true
       click menu item "Quit ImageAlpha" of menu "ImageAlpha" of menu bar item "ImageAlpha" of menu bar 1' >/dev/null

@@ -61,7 +61,7 @@ make pngquant   # build libimagequant (Rust)
 make release     # build the app (Xcode)
 ```
 
-The built app will be at `~/Library/Developer/Xcode/DerivedData/ImageAlpha-*/Build/Products/Release/ImageAlpha.app`.
+The built app will be at `~/Library/Developer/Xcode/DerivedData/ImageAlpha-<hash>/Build/Products/Release/ImageAlpha.app`.
 
 To create a distributable DMG:
 

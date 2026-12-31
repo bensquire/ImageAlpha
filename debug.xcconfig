@@ -1,5 +1,9 @@
 #include "release.xcconfig"
 GCC_OPTIMIZATION_LEVEL = 0;
+// -Osize left the debugger unable to read most variables. `make test` and
+// `make trial` put -Osize back: a 12 MP image's first result takes
+// 0.8 s with it and 3.4 s without, and the suite 1.9 s and 9.1 s.
+SWIFT_OPTIMIZATION_LEVEL = -Onone;
 DEAD_CODE_STRIPPING = NO;
 GCC_WARN_UNINITIALIZED_AUTOS = NO;
 COPY_PHASE_STRIP = NO;
