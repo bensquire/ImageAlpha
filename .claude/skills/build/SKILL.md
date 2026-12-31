@@ -126,6 +126,10 @@ each action to a commit, with its tag in a comment. The same locally:
 make lint && make release && make test
 ```
 
+A newer local Xcode can accept what 26.6 rejects: 27.1 compiled an untyped
+`Data.withUnsafeMutableBytes` closure that 26.6 called ambiguous. When the two
+differ, only CI shows that a change builds.
+
 ## Cleaning
 
 `make clean` runs `xcodebuild clean` and deletes `build/` (where the DMG and
