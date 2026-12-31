@@ -10,10 +10,10 @@ paths: ["ImageAlpha.xcodeproj/**", "*.xcconfig", "Makefile", "textures/**", "png
 
 **Impact: MEDIUM**
 
-The Release `ImageAlpha.app` is about 1.3 MB (6 October 2026, `make
-release`): a 932 KB arm64 executable with libimagequant linked in statically,
+The Release `ImageAlpha.app` is about 1.3 MB (31 December 2026, `make
+release`): a 953 KB arm64 executable with libimagequant linked in statically,
 276 KB of textures, a 76 KB icon, and no `Frameworks` folder. There are no
-Swift package dependencies; zlib, vImage, Compression and ImageIO are the
+Swift package dependencies; zlib, vImage and ImageIO are the
 system's. `release.xcconfig` builds for size (`-Osize`, dead-code stripping,
 stripped symbols), and `make pngquant` builds libimagequant with thin LTO and
 one codegen unit.
@@ -25,7 +25,7 @@ Check after a change that could grow it:
 
 ```sh
 make release
-du -sh ~/Library/Developer/Xcode/DerivedData/ImageAlpha-*/Build/Products/Release/ImageAlpha.app
+du -sh "$(make -s app-path-Release)"
 ```
 
 Growth needs a reason, stated in the commit with the before and after.
@@ -33,11 +33,11 @@ Growth needs a reason, stated in the commit with the before and after.
 **Incorrect:**
 
 ```
-Add the libpng package to write indexed PNGs   # IndexedPNGEncoder does it in about 220 lines on system zlib
+Add the libpng package to write indexed PNGs   # IndexedPNGEncoder does it in about 270 lines on system zlib
 ```
 
 **Correct:**
 
 ```swift
-import Compression   // already on every Mac
+import Accelerate   // already on every Mac
 ```

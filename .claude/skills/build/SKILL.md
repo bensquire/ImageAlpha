@@ -30,6 +30,10 @@ make pngquant
 
 Builds `pngquant/target/release/libimagequant_sys.a` with thin LTO, which the
 Xcode project finds through `LIBRARY_SEARCH_PATHS`. Up to date, it takes 0.1 s.
+libimagequant's repository ignores its `Cargo.lock`, so ours,
+`pngquant.Cargo.lock`, is copied in and the build runs `--locked`. To take newer
+crates, run `cargo update` in `pngquant/`, copy `Cargo.lock` back over
+`pngquant.Cargo.lock`, and run the tests.
 Cargo's "profiles for the non root package will be ignored" warning is noise.
 `make test` runs this first; a Debug build through the run-imagealpha driver
 does too.
@@ -37,23 +41,25 @@ does too.
 ## The Debug app
 
 ```bash
-make pngquant
-xcodebuild -project ImageAlpha.xcodeproj -scheme ImageAlpha -configuration Debug \
-  CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= build -quiet
+make trial
 ```
 
-`.claude/skills/run-imagealpha/driver.sh build` runs the same two steps and
-prints the app's path. Signing is ad hoc because the project signs manually
+This builds libimagequant, then Debug as the tests use it.
+`.claude/skills/run-imagealpha/driver.sh build` runs it and prints the app's
+path. `debug.xcconfig` sets `-Onone`, so that Xcode's debugger can read every
+variable; `make trial` and `make test` put `-Osize` back,
+since without it a 12 MP image's first result takes 3.4 s, not 0.8 s, and the
+tests 9.1 s, not 1.9 s. Signing is ad hoc because the project signs manually
 with `$(DEVELOPMENT_TEAM)`: `make debug` (and `make build`, its alias) fails
 locally with "Signing for "ImageAlpha" requires selecting either a development
 team or a provisioning profile". A clean Debug build takes about 8 s once
 libimagequant is built.
 
 The product is
-`~/Library/Developer/Xcode/DerivedData/ImageAlpha-*/Build/Products/Debug/ImageAlpha.app`
-(about 35 MB, mostly the debug dylib). Open it with
-`open "$(ls -d ~/Library/Developer/Xcode/DerivedData/ImageAlpha-*/Build/Products/Debug/ImageAlpha.app)"`,
-or use the run-imagealpha skill to launch and drive it. The Debug build has the
+`~/Library/Developer/Xcode/DerivedData/ImageAlpha-<hash>/Build/Products/Debug/ImageAlpha.app`
+(about 35 MB, mostly the debug dylib). The hash is this checkout's: ask
+`make -s app-path-Debug` (or `-Release`) rather than globbing, which matches
+every checkout. The run-imagealpha skill launches and drives it. The Debug build has the
 release bundle id, `net.pornel.ImageAlpha`, so it shares preferences with any
 installed copy.
 
@@ -65,7 +71,7 @@ make release
 
 Builds the Release configuration (`release.xcconfig`: `-Osize`, dead-code
 stripping, stripped symbols), ad-hoc signed when `DEVELOPMENT_TEAM` is unset.
-This is what CI builds. The app is about 1.3 MB: a 932 KB executable with
+This is what CI builds. The app is about 1.3 MB: a 953 KB executable with
 libimagequant linked in, 276 KB of textures and a 76 KB icon, and no
 `Frameworks` folder.
 
@@ -76,8 +82,8 @@ make test
 ```
 
 Runs `make pngquant`, then `xcodebuild … -configuration Debug test`, ad-hoc
-signed. The suite is Swift Testing: 100 tests in 9 suites, 6–10 s warm, of
-which the tests themselves take 0.3 s. The test host is the app itself
+signed. The suite is Swift Testing: 132 tests in 9 suites, 6–10 s warm, of
+which the tests themselves take 0.7 s. The test host is the app itself
 (`TEST_HOST`), so tests run inside ImageAlpha and its sandbox container.
 `Unable to get synchronousRemoteObjectProxy … com.apple.linkd.autoShortcut`
 lines in the log are system noise.
@@ -86,7 +92,7 @@ One suite or one test (Swift Testing names carry their parentheses):
 
 ```bash
 xcodebuild -project ImageAlpha.xcodeproj -scheme ImageAlpha -configuration Debug \
-  CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= test \
+  SWIFT_OPTIMIZATION_LEVEL=-Osize CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= test \
   -only-testing:'ImageAlphaTests/QuantizerTests/producesIndexedColorTypePNG()'
 # a whole suite: -only-testing:ImageAlphaTests/QuantizerTests
 ```
@@ -113,7 +119,8 @@ set.
 `.github/workflows/ci.yml`, on pushes and pull requests to `master`
 (macOS 26 with Xcode 26.6 pinned, so its swift-format matches a local Xcode
 26.6; submodules checked out): `make lint`,
-install Rust, `make pngquant`, `make release`, `make test`. The same locally:
+install Rust, `make pngquant`, `make release`, `make test`. Both workflows pin
+each action to a commit, with its tag in a comment. The same locally:
 
 ```bash
 make lint && make release && make test
@@ -132,10 +139,10 @@ Run only when the user asks for a release. The version is
 entry at release time.
 
 - **`.github/workflows/release.yml`** runs on a pushed `v*` tag: builds
-  libimagequant, imports the Developer ID certificate into a temporary
+  libimagequant, lints, runs the tests, imports the Developer ID certificate into a temporary
   keychain, runs `make dmg` with `DEVELOPMENT_TEAM` set, then `make notarize`,
   then `gh release create` with the DMG.
-- **`make dmg`** builds Release, copies the app from DerivedData into `build/`,
+- **`make dmg`** builds Release, replaces `build/ImageAlpha.app` with this checkout's,
   signs it (`make sign`: Developer ID, hardened runtime, timestamp,
   `ImageAlpha.entitlements`) when `DEVELOPMENT_TEAM` is set, and makes
   `build/ImageAlpha-v<version>.dmg` with create-dmg.

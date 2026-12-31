@@ -12,12 +12,12 @@ included. It's AppKit with SwiftUI views, sandboxed, and targets macOS 15.
 | `ImageAlphaDocument.swift` | The `NSDocument`: reading, the overwrite confirmation on every save path, opening dropped files, Copy. |
 | `DocumentModel.swift` | Per-document state (`@Observable`). Runs quantization 50 ms after a parameter stops changing, and the maximum-effort re-encode. |
 | `Quantizer.swift` | An actor around libimagequant. It reads pixels as straight-alpha sRGB with vImage. |
-| `IndexedPNGEncoder.swift` | Writes indexed PNGs (PLTE/tRNS) by hand: deflate from Compression for previews, libz level 9 for saves. |
+| `IndexedPNGEncoder.swift` | Writes indexed PNGs (PLTE/tRNS) by hand: libz deflate in blocks across the cores, level 5 for previews and 9 for saves. |
 | `BackgroundRenderer.swift` | Canvas backgrounds (checkerboard, colours, textures) and the cached texture images. |
 | `Preferences.swift` | The `UserDefaults` keys. |
 | `Views/` | The SwiftUI sidebar and status bar, plus `ImageCanvasNSView`, the layer-hosting canvas that handles zoom, pan, the cursor, and drag in and out. |
 | `ImageAlphaTests/` | Swift Testing. Shared helpers (`makeTestCGImage`, `writeTestPNG`, …) are at the top of `IndexedPNGEncoderTests.swift`. |
-| `pngquant/` | A submodule, built with cargo by `make pngquant`. |
+| `pngquant/` | A submodule, built with cargo by `make pngquant`, at the crate versions in `pngquant.Cargo.lock`. |
 | `samples/` | Test images. `dice.png` has plenty of partial alpha. |
 
 ## Commands
