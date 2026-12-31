@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.2.0
+
+- Faster on large images. On a 12-megapixel image a new preview takes about
+  0.26 seconds instead of 0.62, and compressing the file for a save 0.5
+  seconds instead of 4. Moving a slider no longer waits for the previous
+  setting to finish
+- Saving straight after changing a setting writes that setting's result; it
+  could write the one before it
+- Quitting waits for a save to finish. Quitting just after Overwrite could
+  leave the original file in place
+- 24-bit mode shows the original image, where it could keep showing the last
+  reduced one, and choosing it after an overwrite brings the original back
+- Overwriting an image again after ImageOptim has optimized it asks once, not
+  twice
+- Cancelling the Save panel also cancels a change to its "Optimize with
+  ImageOptim" box
+- Saved images keep their resolution (DPI), so Retina screenshots open at the
+  right size
+- Dropping an image no longer closes an unsaved one dragged in earlier from
+  Photos, Mail or a browser. Several dragged in together all open, and each
+  keeps its name
+- New windows open beside the last one, not exactly on top of it
+- Zooming keeps the middle of the view in place, pinching works evenly on
+  images shown smaller than full size, and resizing the window can't leave
+  the image out of reach
+- Holding the middle mouse button shows the original without turning Compare
+  off, and both sides of Compare are drawn equally sharp
+- Tools → Quality shows the current setting when the app opens. "Automatic"
+  is gone from Tools → Dithering; it did the same as No Dithering
+- The status bar shows how many colours the result really has, and counts the
+  original's more accurately where it is partly transparent
+
 ## v0.1.0
 
 - Saving from the close or quit sheet now asks before overwriting the
