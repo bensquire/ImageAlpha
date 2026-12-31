@@ -23,32 +23,8 @@ struct QuantizerTests {
         return try makeTestCGImage(width: width, height: height, rgba: rgba)
     }
 
-    /// A width×height gradient with far more unique colors than any palette
-    /// (widths up to 64 keep channel values in range).
-    private func makeGradientImage(width: Int, height: Int) throws -> CGImage {
-        var rgba = [UInt8](repeating: 0, count: width * height * 4)
-        for y in 0..<height {
-            for x in 0..<width {
-                let i = (y * width + x) * 4
-                rgba[i] = UInt8(x * 4)
-                rgba[i + 1] = UInt8(y * 4)
-                rgba[i + 2] = UInt8((x + y) * 2)
-                rgba[i + 3] = 255
-            }
-        }
-        return try makeTestCGImage(width: width, height: height, rgba: rgba)
-    }
-
     private func decodeRGBA(_ pngData: Data) throws -> DecodedImage {
         try #require(DecodedImage(pngData: pngData))
-    }
-
-    private func uniqueColors(in rgba: [UInt8]) -> Set<[UInt8]> {
-        var unique = Set<[UInt8]>()
-        for i in stride(from: 0, to: rgba.count, by: 4) {
-            unique.insert(Array(rgba[i..<(i + 4)]))
-        }
-        return unique
     }
 
     // MARK: - Output format
@@ -234,6 +210,35 @@ struct QuantizerTests {
         #expect(ditheredPixels != plainPixels, "dithering put every pixel where plain remapping did")
     }
 
+    // MARK: - Cancellation
+
+    @Test func aSupersededRunStopsPartWay() async throws {
+        // Arrange: how long this takes when left alone, about 200 ms
+        let image = try makeGradientImage(width: 1000, height: 1000)
+        let options = QuantizationOptions(dithering: true, speed: 1)
+        let quantizer = Quantizer()
+        let clock = ContinuousClock()
+        let wholeRun = try await clock.measure {
+            _ = try await quantizer.quantize(cgImage: image, options: options)
+        }
+
+        // Act: cancel one part way through. On a busy machine it can be over
+        // before this gets its turn, which shows nothing, so go again.
+        var superseded: Task<QuantizationResult, Error>
+        var stopping: Duration
+        repeat {
+            let run = Task { try await quantizer.quantize(cgImage: image, options: options) }
+            try await Task.sleep(for: .milliseconds(20))
+            run.cancel()
+            stopping = await clock.measure { _ = await run.result }
+            superseded = run
+        } while (try? await superseded.value) != nil
+
+        // Assert: it used to run to the end first, with the next run waiting
+        await #expect(throws: CancellationError.self) { try await superseded.value }
+        #expect(stopping < wholeRun / 2, "took \(stopping) to stop, of \(wholeRun) in all")
+    }
+
     // MARK: - Quality target & quality metric
 
     @Test func qualityTargetUsesFewerColorsThanMax() async throws {
@@ -280,17 +285,7 @@ struct QuantizerTests {
 
     @Test func quantizedPNGIsSmallerThanTruecolorSource() async throws {
         // Arrange: noisy image so the RGBA source PNG doesn't compress trivially
-        let width = 128, height = 128
-        var seed: UInt64 = 42
-        var rgba = [UInt8](repeating: 0, count: width * height * 4)
-        for i in 0..<(width * height) {
-            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-            rgba[i * 4] = UInt8((seed >> 33) & 0xFF)
-            rgba[i * 4 + 1] = UInt8((seed >> 41) & 0xFF)
-            rgba[i * 4 + 2] = UInt8((seed >> 49) & 0xFF)
-            rgba[i * 4 + 3] = 255
-        }
-        let image = try makeTestCGImage(width: width, height: height, rgba: rgba)
+        let image = try makeNoiseImage(width: 128, height: 128)
         let sourcePNG = try encodeTruecolorPNG(image)
         let quantizer = Quantizer()
         let options = QuantizationOptions(numberOfColors: 256)

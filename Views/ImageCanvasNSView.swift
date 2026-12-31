@@ -1,16 +1,12 @@
 import AppKit
 import QuartzCore
 
-protocol ImageCanvasDelegate: AnyObject {
-    /// `areCopies` when the files were promised and received into a temporary
-    /// folder, so they belong to no one and shouldn't be saved back to.
-    func canvasDidReceiveDrop(urls: [URL], areCopies: Bool)
-    func canvasShowOriginalChanged(_ showOriginal: Bool)
-}
-
 class ImageCanvasNSView: NSView {
 
-    weak var delegate: ImageCanvasDelegate?
+    /// Opens dropped files. The flag is set when they were promised and
+    /// received into a temporary folder, so they belong to no one and
+    /// shouldn't be saved back to.
+    var openDropped: (([URL], Bool) -> Void)?
     /// What a drag out of the canvas carries; nil when there's nothing to drag.
     var dragOutProvider: (() -> PromisedPNG?)?
 
@@ -81,6 +77,15 @@ class ImageCanvasNSView: NSView {
         }
     }
 
+    /// The middle button is held: the original shows wherever the result
+    /// would. The canvas's own, since the sidebar's Show Original also ends
+    /// Compare, and letting go would turn it off.
+    private var isPeeking = false {
+        didSet {
+            updateImageLayer()
+        }
+    }
+
     var splitPosition: CGFloat? {
         didSet {
             updateSplitLayers()
@@ -106,8 +111,7 @@ class ImageCanvasNSView: NSView {
 
     var smooth: Bool = true {
         didSet {
-            imageLayer.magnificationFilter = smooth ? .linear : .nearest
-            imageLayer.minificationFilter = smooth ? .linear : .nearest
+            updateFilters()
         }
     }
 
@@ -196,6 +200,7 @@ class ImageCanvasNSView: NSView {
         if zoomingToFill != 0 {
             zoomToFill(scale: zoomingToFill)
         } else {
+            limitImageOffset()
             repositionImageLayer()
         }
     }
@@ -228,15 +233,23 @@ class ImageCanvasNSView: NSView {
 
     private func applyZoom(_ z: CGFloat) {
         let clamped = min(16.0, max(1.0 / 128.0, z))
+        // The offset is in view points: scaled too, it keeps the same part of
+        // the image in the middle of the view.
+        imageOffset.x *= clamped / currentZoom
+        imageOffset.y *= clamped / currentZoom
         currentZoom = clamped
         limitImageOffset()
-        if clamped == 1.0 {
-            imageLayer.magnificationFilter = .nearest
-        } else if smooth {
-            imageLayer.magnificationFilter = .linear
-            imageLayer.minificationFilter = .linear
-        }
+        updateFilters()
         repositionImageLayer()
+    }
+
+    /// Both sides of the compare split alike, or they'd differ in sharpness
+    /// for a reason that has nothing to do with the palette.
+    private func updateFilters() {
+        for side in [imageLayer, originalLayer] {
+            side?.magnificationFilter = smooth && currentZoom != 1.0 ? .linear : .nearest
+            side?.minificationFilter = smooth ? .linear : .nearest
+        }
     }
 
     private(set) var currentZoom: CGFloat = 2.0
@@ -271,7 +284,7 @@ class ImageCanvasNSView: NSView {
     /// mirrors the original — so a newly loaded image can't split against the
     /// previous one. Geometry is owned by repositionImageLayer/updateSplitLayers.
     private func syncLayerContents() {
-        if let img = showOriginal ? originalImage : displayImage {
+        if let img = showOriginal || isPeeking ? originalImage : displayImage {
             var rect = NSRect(origin: .zero, size: img.size)
             imageLayer.contents = img.cgImage(forProposedRect: &rect, context: nil, hints: nil)
         } else {
@@ -289,11 +302,10 @@ class ImageCanvasNSView: NSView {
         if let pos = splitPosition {
             if originalLayer == nil {
                 let oLayer = CALayer()
-                oLayer.magnificationFilter = .linear
-                oLayer.minificationFilter = .linear
                 oLayer.contentsGravity = .resize
                 layer?.insertSublayer(oLayer, above: imageLayer)
                 originalLayer = oLayer
+                updateFilters()
 
                 let divider = CALayer()
                 divider.backgroundColor = CGColor(gray: 1, alpha: 0.8)
@@ -466,6 +478,11 @@ extension ImageCanvasNSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        endMouseTracking()
+    }
+
+    /// The button is up, or a drag session took the mouse and has finished.
+    func endMouseTracking() {
         mouseIsDown = false
         potentialDragStart = nil
         isDraggingOut = false
@@ -513,23 +530,22 @@ extension ImageCanvasNSView {
         if oldZoom + event.magnification > 1 {
             z = ((oldZoom / 20) + event.magnification / 4) * 20
         } else {
-            z = 1 / (1 / oldZoom - event.magnification)
+            // In proportion, so a pinch does as much at a large image's 0.1× as at 1×.
+            z = oldZoom * (1 + event.magnification)
         }
         if (z > 1.0 && oldZoom < 1.0) || (z < 1.0 && oldZoom > 1.0) {
             z = 1.0
         }
-        zoom = max(0.25, z)
+        zoom = z
     }
 
     // No three-finger "show original": it fought three-finger drag and swipes.
     override func otherMouseDown(with event: NSEvent) {
-        showOriginal = true
-        delegate?.canvasShowOriginalChanged(true)
+        isPeeking = true
     }
 
     override func otherMouseUp(with event: NSEvent) {
-        showOriginal = false
-        delegate?.canvasShowOriginalChanged(false)
+        isPeeking = false
     }
 
 }

@@ -3,25 +3,18 @@ import SwiftUI
 struct ImageCanvasView: NSViewRepresentable {
     var model: DocumentModel
     var onDrop: (([URL], Bool) -> Void)?
+    var dragOutProvider: (() -> PromisedPNG?)?
 
     func makeNSView(context: Context) -> ImageCanvasNSView {
         let view = ImageCanvasNSView(frame: .zero)
-        view.delegate = context.coordinator
-        view.dragOutProvider = { [weak model] in
-            guard let model, let data = model.quantizedPNGData else { return nil }
-            return PromisedPNG(
-                data: data,
-                fileName: ImageCanvasNSView.dragOutFileName(for: model.sourceURL?.lastPathComponent))
-        }
+        view.openDropped = onDrop
+        view.dragOutProvider = dragOutProvider
         view.zoomToFill()
         return view
     }
 
     func updateNSView(_ nsView: ImageCanvasNSView, context: Context) {
-        let coordinator = context.coordinator
-
-        if coordinator.lastBackground != model.selectedBackground {
-            coordinator.lastBackground = model.selectedBackground
+        if nsView.checkerboardStyle != model.selectedBackground {
             nsView.checkerboardStyle = model.selectedBackground
         }
 
@@ -44,38 +37,8 @@ struct ImageCanvasView: NSViewRepresentable {
             nsView.displayImage = qi
         }
 
-        if coordinator.lastSourceImage !== model.sourceImage {
-            coordinator.lastSourceImage = model.sourceImage
+        if nsView.originalImage !== model.sourceImage {
             nsView.originalImage = model.sourceImage
-            if model.sourceImage != nil {
-                nsView.zoomToFill()
-            }
-        }
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(model: model, onDrop: onDrop)
-    }
-
-    class Coordinator: NSObject, ImageCanvasDelegate {
-        let model: DocumentModel
-        let onDrop: (([URL], Bool) -> Void)?
-        var lastBackground: BackgroundStyle?
-        var lastSourceImage: NSImage?
-
-        init(model: DocumentModel, onDrop: (([URL], Bool) -> Void)?) {
-            self.model = model
-            self.onDrop = onDrop
-        }
-
-        func canvasDidReceiveDrop(urls: [URL], areCopies: Bool) {
-            onDrop?(urls, areCopies)
-        }
-
-        func canvasShowOriginalChanged(_ showOriginal: Bool) {
-            Task { @MainActor in
-                model.showOriginal = showOriginal
-            }
         }
     }
 }

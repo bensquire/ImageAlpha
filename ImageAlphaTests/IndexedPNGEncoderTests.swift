@@ -55,6 +55,51 @@ func makeTestCGImage(
         ))
 }
 
+/// A width×height gradient with far more unique colors than any palette
+/// (channel values wrap round every 64 pixels).
+func makeGradientImage(width: Int, height: Int) throws -> CGImage {
+    var rgba = [UInt8](repeating: 0, count: width * height * 4)
+    for y in 0..<height {
+        for x in 0..<width {
+            let i = (y * width + x) * 4
+            rgba[i] = UInt8(x * 4 % 256)
+            rgba[i + 1] = UInt8(y * 4 % 256)
+            rgba[i + 2] = UInt8((x + y) * 2 % 256)
+            rgba[i + 3] = 255
+        }
+    }
+    return try makeTestCGImage(width: width, height: height, rgba: rgba)
+}
+
+func uniqueColors(in rgba: [UInt8]) -> Set<[UInt8]> {
+    var unique = Set<[UInt8]>()
+    for i in stride(from: 0, to: rgba.count, by: 4) {
+        unique.insert(Array(rgba[i..<(i + 4)]))
+    }
+    return unique
+}
+
+/// Pseudo-random numbers that are the same on every run.
+struct SeededNoise {
+    var seed: UInt64 = 42
+
+    /// The top 31 bits; a generator this simple has poor low ones.
+    mutating func next() -> UInt64 {
+        seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+        return seed >> 33
+    }
+}
+
+/// Opaque noise, which hardly compresses.
+func makeNoiseImage(width: Int, height: Int) throws -> CGImage {
+    var noise = SeededNoise()
+    let rgba = (0..<(width * height)).flatMap { _ -> [UInt8] in
+        let bits = noise.next()
+        return [UInt8(bits & 0xFF), UInt8((bits >> 8) & 0xFF), UInt8((bits >> 16) & 0xFF), 255]
+    }
+    return try makeTestCGImage(width: width, height: height, rgba: rgba)
+}
+
 /// Encodes with ImageIO in the given format.
 func encodeWithImageIO(_ image: CGImage, as type: UTType) throws -> Data {
     let data = NSMutableData()
@@ -83,11 +128,20 @@ func writeTemporaryFile(named name: String, contents: Data) throws -> URL {
     return url
 }
 
+/// Writes `image` as a truecolor PNG in its own temporary directory.
+func writePNG(_ image: CGImage, named name: String) throws -> URL {
+    try writeTemporaryFile(named: name, contents: encodeTruecolorPNG(image))
+}
+
+/// A 64×64 gradient, about 4,000 colours, written as a PNG file.
+func writeGradientPNG(named name: String) throws -> URL {
+    try writePNG(makeGradientImage(width: 64, height: 64), named: name)
+}
+
 /// A small white image, written as a PNG file.
 func writeTestPNG(named name: String) throws -> URL {
     let pixels = [UInt8](repeating: 255, count: 4 * 4 * 4)
-    return try writeTemporaryFile(
-        named: name, contents: encodeTruecolorPNG(makeTestCGImage(width: 4, height: 4, rgba: pixels)))
+    return try writePNG(makeTestCGImage(width: 4, height: 4, rgba: pixels), named: name)
 }
 
 struct IndexedPNGEncoderTests {
@@ -106,6 +160,68 @@ struct IndexedPNGEncoderTests {
 
     private func containsChunk(_ png: Data, _ type: String) -> Bool {
         png.range(of: Data(type.utf8)) != nil
+    }
+
+    // MARK: - Compression in blocks
+
+    /// Rows are 255 pixels and a filter byte, so 512 of them fill a 128 KB block
+    /// exactly: one block, one with a row over, and two.
+    @Test(arguments: [512, 513, 1024], [IndexedPNGEncoder.CompressionEffort.fast, .maximum])
+    func blocksJoinIntoOneStream(height: Int, effort: IndexedPNGEncoder.CompressionEffort) throws {
+        // Arrange
+        let palette = (0..<256).map { Entry(red: UInt8($0), green: UInt8(255 - $0), blue: 7, alpha: 255) }
+        let pixels = (0..<(255 * height)).map { UInt8(($0 * 7 + $0 / 255 * 31) % 256) }
+
+        // Act
+        let png = try #require(
+            IndexedPNGEncoder.encode(
+                width: 255, height: height, palette: palette, pixels: pixels, effort: effort))
+
+        // Assert
+        let decoded = try decodeRGBA(png)
+        #expect(stride(from: 0, to: decoded.rgba.count, by: 4).map { decoded.rgba[$0] } == pixels)
+    }
+
+    @Test func blocksReachBackAcrossTheirSeams() throws {
+        // Arrange: 20 KB of noise, over and over. A block that couldn't see the
+        // one before would have to spell the noise out again.
+        var noise = SeededNoise()
+        let stretch = (0..<20_000).map { _ in UInt8(noise.next() & 0xFF) }
+        let source = [[UInt8]](repeating: stretch, count: 40).flatMap { $0 }
+
+        // Act
+        let compressed = try #require(IndexedPNGEncoder.zlibCompress(source, effort: .maximum))
+
+        // Assert: seven blocks, each starting over, would come to 140 KB
+        #expect(compressed.count < 40_000, "\(compressed.count) bytes")
+    }
+
+    // MARK: - Size on the page
+
+    @Test func densityReadsBackAsItWasGiven() throws {
+        // Arrange: 144 dpi, as a Retina screenshot has
+        let density = IndexedPNGEncoder.PixelDensity(pixelsPerMeterX: 5669, pixelsPerMeterY: 5669)
+        let palette = [Entry(red: 0, green: 0, blue: 0, alpha: 255)]
+
+        // Act
+        let png = try #require(
+            IndexedPNGEncoder.encode(width: 1, height: 1, palette: palette, pixels: [0], density: density))
+
+        // Assert
+        let source = try #require(CGImageSourceCreateWithData(png as CFData, nil))
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let dpi = try #require(properties?[kCGImagePropertyDPIWidth] as? Double)
+        #expect(abs(dpi - 144) < 0.1)
+    }
+
+    @Test func omitsPHYsWithoutADensity() throws {
+        // Act
+        let png = try #require(
+            IndexedPNGEncoder.encode(
+                width: 1, height: 1, palette: [Entry(red: 0, green: 0, blue: 0, alpha: 255)], pixels: [0]))
+
+        // Assert
+        #expect(!containsChunk(png, "pHYs"))
     }
 
     // MARK: - Compression effort
@@ -297,7 +413,7 @@ struct IndexedPNGEncoderTests {
     // MARK: - Size
 
     @Test func indexedOutputIsSmallerThanImageIORGBAEncoding() throws {
-        // Arrange: pseudo-random 16-color 64x64 image (seeded LCG, deterministic)
+        // Arrange: pseudo-random 16-color 64x64 image (seeded, deterministic)
         var palette: [Entry] = []
         for i in 0..<16 {
             let red = UInt8(i * 16)
@@ -306,11 +422,8 @@ struct IndexedPNGEncoderTests {
             palette.append(Entry(red: red, green: green, blue: blue, alpha: 255))
         }
         let width = 64, height = 64
-        var seed: UInt64 = 0x2545_F491_4F6C_DD1D
-        let pixels: [UInt8] = (0..<(width * height)).map { _ in
-            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-            return UInt8((seed >> 33) % 16)
-        }
+        var noise = SeededNoise()
+        let pixels = (0..<(width * height)).map { _ in UInt8(noise.next() % 16) }
         var rgba = [UInt8](repeating: 0, count: width * height * 4)
         for i in 0..<(width * height) {
             let entry = palette[Int(pixels[i])]

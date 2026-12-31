@@ -33,6 +33,6 @@ CGImageDestination.
 no way to write a palette (/documentation/imageio/png-image-properties has no
 palette or bit-depth key), so its files come out truecolor and lose what
 quantizing bought. Keeping indexed output means an encoder of our own: IHDR,
-PLTE, tRNS and IDAT, with deflate from Compression. Want that, or truecolor
+PLTE, tRNS and IDAT, with deflate from libz. Want that, or truecolor
 through ImageIO?
 ```

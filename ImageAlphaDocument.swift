@@ -5,7 +5,19 @@ class ImageAlphaDocument: NSDocument {
 
     let model = DocumentModel()
     private var optimizeWithImageOptimCheckbox: NSButton?
+    /// What the save under way writes, settled before NSDocument asks for it.
+    private var dataToSave: Data?
+    /// Hands a saved file on, giving whether there was an app to take it; tests
+    /// put their own in its place.
+    var optimize: (URL) -> Bool = ImageAlphaDocument.openInImageOptim
+    /// Whether ImageOptim has been handed the file since it was last read or saved.
+    var isWithImageOptim = false
     private static let imageOptimBundleID = "net.pornel.ImageOptim"
+    private static let frameName = "ImageAlphaDocument"
+
+    /// Saves that haven't finished, each giving whether it succeeded, for
+    /// quitting to wait on.
+    private(set) static var savesInProgress: Set<Task<Bool, Never>> = []
 
     override class var autosavesInPlace: Bool { false }
 
@@ -16,6 +28,7 @@ class ImageAlphaDocument: NSDocument {
     override func read(from url: URL, ofType typeName: String) throws {
         try MainActor.assumeIsolated {
             try model.loadImage(from: url)
+            isWithImageOptim = false
         }
     }
 
@@ -24,9 +37,14 @@ class ImageAlphaDocument: NSDocument {
             self?.updateChangeCount(.changeDone)
         }
 
-        let contentView = DocumentContentView(model: model) { [weak self] urls, areCopies in
-            self?.openDropped(urls, areCopies: areCopies)
-        }
+        // Not a method of the document: the blank window closes once the first
+        // of several promised files opens, and the rest arrive after that.
+        let contentView = DocumentContentView(
+            model: model,
+            onDrop: { [weak self] urls, areCopies in
+                Self.openDropped(urls, areCopies: areCopies, onto: self)
+            },
+            dragOutProvider: { [weak self] in self?.promisedPNG })
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
@@ -35,14 +53,28 @@ class ImageAlphaDocument: NSDocument {
             defer: false
         )
         window.contentView = NSHostingView(rootView: contentView)
-        window.center()
+        window.minSize = NSSize(width: 500, height: 400)
+        place(window)
+
         // No title here: addWindowController(_:) has the document fill it in,
         // proxy icon and all. /documentation/appkit/nsdocument/addwindowcontroller(_:)
-        window.setFrameAutosaveName("ImageAlphaDocument")
-        window.minSize = NSSize(width: 500, height: 400)
-
         let controller = NSWindowController(window: window)
         addWindowController(controller)
+    }
+
+    /// Where the last window was left. Only one open window can have the
+    /// autosave name (/documentation/appkit/nswindow/setframeautosavename(_:)),
+    /// so any more read the frame for themselves, then step down and right of
+    /// the last one; without that they opened exactly over each other.
+    private func place(_ window: NSWindow) {
+        window.center()
+        if window.setFrameAutosaveName(Self.frameName) { return }
+        window.setFrameUsingName(Self.frameName)
+        let others = NSDocumentController.shared.documents.filter { $0 !== self }
+        if let last = others.compactMap({ $0.windowControllers.first?.window }).last(where: \.isVisible) {
+            let corner = NSPoint(x: last.frame.minX, y: last.frame.maxY)
+            window.cascadeTopLeft(from: last.cascadeTopLeft(from: corner))
+        }
     }
 
     override func writableTypes(for saveOperation: NSDocument.SaveOperationType) -> [String] {
@@ -50,7 +82,7 @@ class ImageAlphaDocument: NSDocument {
     }
 
     override func data(ofType typeName: String) throws -> Data {
-        guard let data = model.quantizedPNGData else {
+        guard let data = dataToSave ?? model.quantizedPNGData else {
             throw CocoaError(.fileWriteUnknown)
         }
         return data
@@ -79,6 +111,9 @@ class ImageAlphaDocument: NSDocument {
     override func save(
         withDelegate delegate: Any?, didSave didSaveSelector: Selector?, contextInfo: UnsafeMutableRawPointer?
     ) {
+        // Left by a Save panel that was cancelled; a new panel makes its own.
+        optimizeWithImageOptimCheckbox = nil
+
         guard let url = fileURL else {
             // Untitled: NSDocument runs the Save panel, so nothing is overwritten.
             // /documentation/appkit/nsdocument/save(withdelegate:didsave:contextinfo:)
@@ -119,6 +154,7 @@ class ImageAlphaDocument: NSDocument {
         case .alertFirstButtonReturn:
             // NSDocument's own save also checks whether another app has changed
             // the file. /documentation/appkit/nsdocument/save(withdelegate:didsave:contextinfo:)
+            acceptImageOptimsChange()
             super.save(withDelegate: delegate, didSave: didSaveSelector, contextInfo: contextInfo)
         case .alertSecondButtonReturn:
             runModalSavePanel(
@@ -126,6 +162,18 @@ class ImageAlphaDocument: NSDocument {
         default:
             reportSave(false, to: delegate, selector: didSaveSelector, contextInfo: contextInfo)
         }
+    }
+
+    /// ImageOptim rewrites the file it's handed, so every save after the first
+    /// was followed by a second question, about "another application".
+    /// NSDocument asks it when the file's date isn't this one.
+    /// /documentation/appkit/nsdocument/filemodificationdate
+    func acceptImageOptimsChange() {
+        guard isWithImageOptim, let path = fileURL?.path,
+            let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+            let date = attributes[.modificationDate] as? Date
+        else { return }
+        fileModificationDate = date
     }
 
     /// Sends the didSave callback NSDocument's save methods take, whose
@@ -155,19 +203,27 @@ class ImageAlphaDocument: NSDocument {
             optimizeWithImageOptimCheckbox = nil
         }
 
-        Task { @MainActor in
+        let save = Task { @MainActor in
             // Saved files always get the maximum-effort encode, computed on
             // demand; previews may briefly show the fast encode's larger size.
-            _ = await model.finalPNGData()
-            super.save(to: url, ofType: typeName, for: saveOperation) { error in
-                completionHandler(error)
-                if error == nil {
-                    self.model.noteSaved(to: url)
-                    if shouldOptimize {
-                        self.openInImageOptim(url: url)
-                    }
-                }
+            var failure: Error?
+            do {
+                dataToSave = try await model.finalPNGData()
+                try await super.save(to: url, ofType: typeName, for: saveOperation)
+            } catch {
+                failure = error
             }
+            dataToSave = nil
+            completionHandler(failure)
+            if failure == nil {
+                isWithImageOptim = shouldOptimize && optimize(url)
+            }
+            return failure == nil
+        }
+        Self.savesInProgress.insert(save)
+        Task { @MainActor in
+            _ = await save.value
+            Self.savesInProgress.remove(save)
         }
     }
 
@@ -175,36 +231,62 @@ class ImageAlphaDocument: NSDocument {
     /// each gets its real type and file coordination; fileURL is "only for
     /// recording the document's location during its initial opening or saving".
     /// /documentation/appkit/nsdocument/fileurl
-    /// The empty untitled window that received the drop gives way to the first.
     /// A promised file, received into a temporary folder, opens untitled
     /// instead, so Save asks where to put it rather than offering to overwrite
-    /// a copy nobody can see. /documentation/appkit/nsdocumentcontroller/duplicatedocument(withcontentsof:copying:displayname:)
-    private func openDropped(_ urls: [URL], areCopies: Bool) {
-        var replacesSelf = fileURL == nil
-        let opened = { [weak self] (error: Error?) in
+    /// a copy nobody can see. NSDocument deletes that copy when the document
+    /// closes (checked in the running app).
+    /// /documentation/appkit/nsdocumentcontroller/duplicatedocument(withcontentsof:copying:displayname:)
+    static func openDropped(_ urls: [URL], areCopies: Bool, onto target: ImageAlphaDocument?) {
+        let controller = NSDocumentController.shared
+        let opened = { (document: NSDocument?, wasAlreadyOpen: Bool, error: Error?) in
             if let error {
-                NSDocumentController.shared.presentError(error)
-            } else if replacesSelf {
-                replacesSelf = false
-                self?.close()
+                controller.presentError(error)
+            } else if let target, let document = document as? ImageAlphaDocument {
+                document.replace(blankDocument: target, takingItsPlace: !wasAlreadyOpen)
             }
         }
         for url in urls {
             if areCopies {
                 do {
                     let name = url.deletingPathExtension().lastPathComponent
-                    _ = try NSDocumentController.shared.duplicateDocument(
+                    let document = try controller.duplicateDocument(
                         withContentsOf: url, copying: false, displayName: name)
-                    opened(nil)
+                    // It only derives a name from the one it's given, "dice
+                    // copy" from "dice" (NSDocumentController.h).
+                    document.displayName = name
+                    document.windowControllers.forEach { $0.synchronizeWindowTitleWithDocumentName() }
+                    opened(document, false, nil)
                 } catch {
-                    opened(error)
+                    try? FileManager.default.removeItem(at: url)
+                    opened(nil, false, error)
                 }
             } else {
-                NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _, _, error in
-                    opened(error)
-                }
+                controller.openDocument(withContentsOf: url, display: true, completionHandler: opened)
             }
         }
+    }
+
+    /// Whether closing it loses nothing. No file isn't enough: a promised image
+    /// has none either, and closing that one lost the work.
+    var isBlank: Bool { fileURL == nil && model.sourceImage == nil }
+
+    /// The blank window that received a drop gives way to the first image to
+    /// open, which appears where it was.
+    private func replace(blankDocument target: ImageAlphaDocument, takingItsPlace: Bool) {
+        guard target.isBlank, NSDocumentController.shared.documents.contains(target) else { return }
+        let frame = target.windowControllers.first?.window?.frame
+        target.windowControllers.first?.window?.setFrameAutosaveName("")
+        target.close()
+        guard takingItsPlace, let frame, let window = windowControllers.first?.window else { return }
+        window.setFrame(frame, display: true)
+        window.setFrameAutosaveName(Self.frameName)
+    }
+
+    /// Named after the file as it is now, after a Save As or a rename too.
+    var promisedPNG: PromisedPNG? {
+        guard let data = model.quantizedPNGData else { return nil }
+        let name = (fileURL ?? model.sourceURL)?.lastPathComponent
+        return PromisedPNG(data: data, fileName: ImageCanvasNSView.dragOutFileName(for: name))
     }
 
     @objc func copy(_ sender: Any?) {
@@ -233,11 +315,12 @@ class ImageAlphaDocument: NSDocument {
         return Preferences.optimizeWithImageOptim
     }
 
-    private func openInImageOptim(url: URL) {
-        guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.imageOptimBundleID)
-        else { return }
+    private static func openInImageOptim(url: URL) -> Bool {
+        guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: imageOptimBundleID)
+        else { return false }
         NSWorkspace.shared.open(
             [url], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration())
+        return true
     }
 
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {

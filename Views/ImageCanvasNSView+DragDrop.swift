@@ -94,7 +94,7 @@ extension ImageCanvasNSView {
             as? [URL],
             !urls.isEmpty
         {
-            delegate?.canvasDidReceiveDrop(urls: urls, areCopies: false)
+            openDropped?(urls, false)
             return true
         }
         return receivePromisedFiles(from: pasteboard)
@@ -133,16 +133,17 @@ extension ImageCanvasNSView {
                 != nil
         else { return false }
         for promise in promises {
-            // Weak from the outset: the receiver keeps this block until the
-            // file arrives, which a slow source can put off indefinitely.
+            // Not the view: the receiver keeps this block until the file
+            // arrives, which a slow source can put off indefinitely, and the
+            // view may be gone by then, its window replaced by an earlier file.
             promise.receivePromisedFiles(
                 atDestination: destination, options: [:], operationQueue: Self.filePromiseQueue
-            ) { [weak self] url, error in
+            ) { [openDropped] url, error in
                 DispatchQueue.main.async {
                     if let error {
-                        self?.presentError(error)
+                        NSDocumentController.shared.presentError(error)
                     } else {
-                        self?.delegate?.canvasDidReceiveDrop(urls: [url], areCopies: true)
+                        openDropped?([url], true)
                     }
                 }
             }
@@ -190,6 +191,14 @@ extension ImageCanvasNSView: NSDraggingSource, NSFilePromiseProviderDelegate {
     /// image should go, the canvas it came from included.
     static func dragOutOperations(for context: NSDraggingContext) -> NSDragOperation {
         context == .outsideApplication ? .copy : []
+    }
+
+    /// The session takes the mouse, so no mouseUp(with:) follows; without this
+    /// the hand stayed closed.
+    func draggingSession(
+        _ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation
+    ) {
+        endMouseTracking()
     }
 
     // MARK: - NSFilePromiseProviderDelegate

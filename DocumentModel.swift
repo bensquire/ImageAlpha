@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import Observation
 import os
 
@@ -23,18 +24,27 @@ class DocumentModel {
     var sourceCGImage: CGImage?
     // The quantization parameters. Changing one marks the document edited and
     // quantizes again, after a 50 ms pause so scrubbing a slider runs once.
-    var numberOfColors: Int = 256 { didSet { parametersChanged() } }
-    var quantizationMode: QuantizationMode = .colors { didSet { parametersChanged() } }
-    var targetQuality: Int = 80 { didSet { parametersChanged() } }
-    var dithering: Bool = Preferences.dithering ?? false { didSet { parametersChanged() } }
-    var speed: Int = Preferences.speed { didSet { parametersChanged() } }
+    // Setting the value it already has does neither.
+    var numberOfColors: Int = 256 { didSet { if numberOfColors != oldValue { parametersChanged() } } }
+    var quantizationMode: QuantizationMode = .colors {
+        didSet { if quantizationMode != oldValue { parametersChanged() } }
+    }
+    var targetQuality: Int = 80 { didSet { if targetQuality != oldValue { parametersChanged() } } }
+    var dithering: Bool = Preferences.dithering {
+        didSet { if dithering != oldValue { parametersChanged() } }
+    }
+    var speed: Int = Preferences.speed { didSet { if speed != oldValue { parametersChanged() } } }
     var showOriginal: Bool = false { didSet { if showOriginal { compareMode = false } } }
     var quantizedImage: NSImage?
     var quantizedPNGData: Data?
     var compareMode: Bool = false { didSet { if compareMode { showOriginal = false } } }
-    var isBusy: Bool = false
+    /// A quantization is running, or a save is waiting for its data.
+    var isBusy: Bool { quantizationTask != nil || isPreparingSave }
+    private var isPreparingSave = false
     var statusMessage: String = DocumentModel.gettingStarted
     var selectedBackground: BackgroundStyle = .checkerboard
+    /// The file the image was read from: the open one, or a temporary copy of a
+    /// promised one.
     var sourceURL: URL?
     var sourceColorCount: Int?
     /// Stats for the current result; nil until quantization completes or in
@@ -49,22 +59,35 @@ class DocumentModel {
     nonisolated static let gettingStarted = "To get started, drop a PNG image onto the area on the right."
 
     private let quantizer = Quantizer()
+    // Each is nil once its work is done. One that isn't cancelled is the
+    // current one, since whatever replaces it cancels it.
     @ObservationIgnored private var parameterTask: Task<Void, Never>?
-    @ObservationIgnored private var quantizationTask: Task<Void, Never>?
+    private var quantizationTask: Task<Void, Never>?
+    /// Why the current parameters have no result; nil when they have one.
+    @ObservationIgnored private var failure: Error?
     /// Debounced background maximum-effort re-encode of the current result.
     /// Purely a preview-size nicety: saving calls finalPNGData() directly.
     @ObservationIgnored private var refinementTask: Task<Void, Never>?
+    /// The file as it was opened. Kept through a save over it, so that 24-bit
+    /// still gives back the original.
     @ObservationIgnored private var sourceFileData: Data?
+    @ObservationIgnored private var sourceDensity: IndexedPNGEncoder.PixelDensity?
     /// Options that produced the current quantized output, so repeat requests
     /// with identical parameters are skipped.
     @ObservationIgnored private var completedOptions: QuantizationOptions?
     /// Most recent results keyed by their options, capped at two entries, so
     /// toggling between modes restores either side without re-quantizing.
-    @ObservationIgnored private var recentResults:
-        [(options: QuantizationOptions, result: QuantizationResult)] = []
+    @ObservationIgnored private var recentResults: [RecentResult] = []
     /// Incremented on every load; async work captures the current value and
     /// discards its result if another image was loaded in the meantime.
     @ObservationIgnored private var loadGeneration = 0
+
+    private struct RecentResult {
+        var options: QuantizationOptions
+        var result: QuantizationResult
+        /// Under way, for a save to join rather than repeat.
+        var maximumEncode: Task<Data?, Never>?
+    }
 
     /// Whether a change is an edit is decided when it happens, not when the
     /// debounce ends, by which time a file being opened may have loaded its image.
@@ -74,6 +97,7 @@ class DocumentModel {
         parameterTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(50))
             guard let self, !Task.isCancelled else { return }
+            self.parameterTask = nil
             if isEdit {
                 self.didChangeParameters?()
             }
@@ -97,6 +121,7 @@ class DocumentModel {
         sourceImage = image
         sourceFileData = data
         sourceCGImage = cgImage
+        sourceDensity = Self.pixelDensity(of: data)
 
         sourceColorCount = nil
         resultStats = nil
@@ -115,13 +140,6 @@ class DocumentModel {
         requestQuantization()
     }
 
-    /// Refresh source stats after the quantized output overwrote the original file.
-    func noteSaved(to url: URL) {
-        guard url == sourceURL, let data = quantizedPNGData else { return }
-        sourceFileData = data
-        updateStatus()
-    }
-
     /// How the current parameters translate into quantizer options; nil means
     /// 24-bit passthrough (no quantization). Owns all mode interpretation.
     var effectiveOptions: QuantizationOptions? {
@@ -137,6 +155,8 @@ class DocumentModel {
     func requestQuantization() {
         guard let cgImage = sourceCGImage else { return }
         quantizationTask?.cancel()
+        quantizationTask = nil
+        failure = nil
 
         guard let options = effectiveOptions else {
             // 24-bit passthrough: show the original file as-is
@@ -145,7 +165,6 @@ class DocumentModel {
             quantizedImage = sourceImage
             resultStats = nil
             completedOptions = nil
-            isBusy = false
             updateStatus()
             return
         }
@@ -153,39 +172,39 @@ class DocumentModel {
         // The current output already came from identical options — nothing to
         // do, and any in-flight refinement of it stays valid.
         if options == completedOptions && quantizedPNGData != nil {
-            isBusy = false
+            updateStatus()
             return
         }
 
         // Toggling modes revisits recently used options; restore that result.
-        if let cached = recentResults.first(where: { $0.options == options })?.result {
-            apply(cached, for: options)
-            isBusy = false
+        if let cached = recentResults.first(where: { $0.options == options }) {
+            apply(cached)
             return
         }
 
         refinementTask?.cancel()
-        isBusy = true
         quantizationTask = Task {
             do {
-                let result = try await quantizer.quantize(cgImage: cgImage, options: options)
+                let result = try await quantizer.quantize(
+                    cgImage: cgImage, options: options, density: sourceDensity)
 
                 guard !Task.isCancelled else { return }
 
-                self.apply(result, for: options)
-                self.isBusy = false
+                self.quantizationTask = nil
+                self.apply(RecentResult(options: options, result: result))
             } catch {
                 guard !Task.isCancelled else { return }
-                self.isBusy = false
+                self.quantizationTask = nil
                 Self.logger.error(
                     "requestQuantization failed: \(error.localizedDescription, privacy: .public)")
-                self.statusMessage = "Error: \(error.localizedDescription)"
+                self.failure = error
+                self.updateStatus()
             }
         }
     }
 
     func updateDithering() {
-        self.dithering = Preferences.dithering ?? false
+        self.dithering = Preferences.dithering
     }
 
     func updateSpeed() {
@@ -194,13 +213,14 @@ class DocumentModel {
 
     /// Publishes a quantization result and records it for reuse. Results that
     /// still carry their bitmap get a debounced maximum-effort re-encode.
-    private func apply(_ result: QuantizationResult, for options: QuantizationOptions) {
+    private func apply(_ recent: RecentResult) {
+        let result = recent.result
         quantizedImage = result.image
         quantizedPNGData = result.pngData
         resultStats = QuantizationStats(paletteCount: result.paletteCount, quality: result.quality)
-        completedOptions = options
-        recentResults.removeAll { $0.options == options }
-        recentResults.insert((options, result), at: 0)
+        completedOptions = recent.options
+        recentResults.removeAll { $0.options == recent.options }
+        recentResults.insert(recent, at: 0)
         if recentResults.count > 2 {
             recentResults.removeLast()
         }
@@ -216,41 +236,60 @@ class DocumentModel {
         }
     }
 
+    /// The current result, until its maximum-effort encode is in.
+    private var unrefinedIndex: Int? {
+        recentResults.firstIndex { $0.options == completedOptions && $0.result.bitmap != nil }
+    }
+
     /// Re-encodes the current result with maximum-effort deflate off the main
     /// actor and publishes the smaller file; no-op once refined. The fast
     /// encode is an upper bound, so the shown size only ever improves.
     private func refineCurrentResult() async {
-        guard let options = completedOptions,
-            let bitmap = recentResults.first(where: { $0.options == options })?.result.bitmap
-        else { return }
+        guard let current = unrefinedIndex, let bitmap = recentResults[current].result.bitmap else { return }
+        let encode =
+            recentResults[current].maximumEncode
+            ?? Task.detached(priority: .utility) { IndexedPNGEncoder.encode(bitmap, effort: .maximum) }
+        recentResults[current].maximumEncode = encode
+        let data = await encode.value
 
-        let data = await Task.detached(priority: .utility) {
-            IndexedPNGEncoder.encode(bitmap, effort: .maximum)
-        }.value
-
-        // Re-check: parameters may have moved on while encoding.
-        guard completedOptions == options,
-            let index = recentResults.firstIndex(where: { $0.options == options })
-        else { return }
+        // Found by its encode, not its options: after a Revert the same options
+        // have another image's result.
+        guard let index = recentResults.firstIndex(where: { $0.maximumEncode == encode }) else { return }
+        recentResults[index].maximumEncode = nil
         recentResults[index].result.bitmap = nil
         // Level 9 should never lose, but keep the smaller file if it does.
-        if let data, data.count < recentResults[index].result.pngData.count {
-            recentResults[index].result.pngData = data
+        guard let data, data.count < recentResults[index].result.pngData.count else { return }
+        recentResults[index].result.pngData = data
+        // The parameters may have moved on while encoding.
+        if recentResults[index].options == completedOptions {
             quantizedPNGData = data
             updateStatus()
         }
     }
 
-    /// The best encode of the current result, produced on demand: skips the
-    /// refinement debounce and re-encodes immediately if needed. Saves call
-    /// this so the persisted file never depends on background-task timing.
-    func finalPNGData() async -> Data? {
-        refinementTask?.cancel()
-        await refineCurrentResult()
+    /// The best encode of what the parameters now ask for. Saves call this, so
+    /// the file never depends on background-task timing: it waits for a change
+    /// still being quantized, skips the refinement debounce, and goes round
+    /// again if the user changes something meanwhile. Throws when the
+    /// parameters have no result, rather than hand over the previous one.
+    func finalPNGData() async throws -> Data {
+        isPreparingSave = true
+        defer { isPreparingSave = false }
+        while parameterTask != nil || quantizationTask != nil || unrefinedIndex != nil {
+            await parameterTask?.value
+            await quantizationTask?.value
+            await refineCurrentResult()
+        }
+        if let failure { throw failure }
+        guard let quantizedPNGData else { throw CocoaError(.fileWriteUnknown) }
         return quantizedPNGData
     }
 
     private func updateStatus() {
+        if let failure {
+            statusMessage = "Error: \(failure.localizedDescription)"
+            return
+        }
         guard let quantizedPNGData else {
             statusMessage = sourceImage != nil ? "Processing…" : Self.gettingStarted
             return
@@ -260,7 +299,8 @@ class DocumentModel {
             quantizedSize: quantizedPNGData.count,
             sourceSize: sourceFileData?.count,
             sourceColorCount: sourceColorCount,
-            colorsDisplay: colorsDisplayString,
+            // What the result has, which can be fewer than were asked for.
+            colorsDisplay: resultStats.map { "\($0.paletteCount)" } ?? "24-bit",
             quality: resultStats?.quality
         )
     }
@@ -313,37 +353,32 @@ class DocumentModel {
         }
     }
 
-    private nonisolated static func countUniqueColors(in cgImage: CGImage) -> Int {
-        let width = cgImage.width
-        let height = cgImage.height
-        let bytesPerPixel = 4
-        let bytesPerRow = width * bytesPerPixel
-        let totalBytes = bytesPerRow * height
+    /// The PNG's pHYs chunk; nil when it has none.
+    private static func pixelDensity(of data: Data) -> IndexedPNGEncoder.PixelDensity? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            let png = properties[kCGImagePropertyPNGDictionary] as? [CFString: Any],
+            let x = png[kCGImagePropertyPNGXPixelsPerMeter] as? UInt32,
+            let y = png[kCGImagePropertyPNGYPixelsPerMeter] as? UInt32
+        else { return nil }
+        return IndexedPNGEncoder.PixelDensity(pixelsPerMeterX: x, pixelsPerMeterY: y)
+    }
 
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-            let context = CGContext(
-                data: nil,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: bytesPerRow,
-                space: colorSpace,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ),
-            let data = context.data
-        else {
-            return 0
+    /// Counts the pixels as the quantizer reads them. Premultiplied, as a
+    /// CGContext would have them, 256 colours at alpha 8 came to 9.
+    private nonisolated static func countUniqueColors(in cgImage: CGImage) -> Int? {
+        let pixelCount = cgImage.width * cgImage.height
+        let pixels = UnsafeMutableBufferPointer<UInt32>.allocate(capacity: pixelCount)
+        defer { pixels.deallocate() }
+        guard let base = pixels.baseAddress, Quantizer.readStraightRGBA(cgImage, into: base) else {
+            return nil
         }
 
-        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-
-        let pixelCount = totalBytes / bytesPerPixel
-        let pixels = data.bindMemory(to: UInt32.self, capacity: pixelCount)
-        let buffer = UnsafeBufferPointer(start: pixels, count: pixelCount)
-
         var unique = Set<UInt32>(minimumCapacity: min(pixelCount, 1 << 18))
-        for pixel in buffer {
-            unique.insert(pixel)
+        for pixel in pixels {
+            // Fully transparent pixels look the same whatever colour they hide.
+            let alpha = UInt32(bigEndian: pixel) & 0xFF
+            unique.insert(alpha == 0 ? 0 : pixel)
         }
         return unique.count
     }

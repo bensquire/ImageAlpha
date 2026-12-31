@@ -14,7 +14,7 @@ The app is one target, so the layers are kept by the types, and the
 dependencies run one way:
 
 - **`IndexedPNGEncoder`** turns an `IndexedBitmap` (palette and indices) into
-  PNG bytes. It imports Foundation and Compression only, and knows nothing of
+  PNG bytes. It uses Foundation and libz only, and knows nothing of
   how the palette was made.
 - **`Quantizer`** is an actor around libimagequant: pixels and
   `QuantizationOptions` in, a `QuantizationResult` out. It knows nothing of
