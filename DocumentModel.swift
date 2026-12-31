@@ -60,8 +60,9 @@ class DocumentModel {
 
     private let quantizer = Quantizer()
     // Each is nil once its work is done. One that isn't cancelled is the
-    // current one, since whatever replaces it cancels it.
-    @ObservationIgnored private var parameterTask: Task<Void, Never>?
+    // current one, since whatever replaces it cancels it. The first is the
+    // 50 ms pause, readable so that tests can wait for it.
+    @ObservationIgnored private(set) var parameterTask: Task<Void, Never>?
     private var quantizationTask: Task<Void, Never>?
     /// Why the current parameters have no result; nil when they have one.
     @ObservationIgnored private var failure: Error?

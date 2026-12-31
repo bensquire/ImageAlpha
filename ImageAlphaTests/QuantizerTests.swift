@@ -223,20 +223,20 @@ struct QuantizerTests {
         }
 
         // Act: cancel one part way through. On a busy machine it can be over
-        // before this gets its turn, which shows nothing, so go again.
-        var superseded: Task<QuantizationResult, Error>
-        var stopping: Duration
-        repeat {
+        // before the cancel, or slow to get its turn, so the quickest of a few.
+        var quickest = wholeRun
+        for _ in 0..<10 where quickest >= wholeRun / 2 {
+            let start = clock.now
             let run = Task { try await quantizer.quantize(cgImage: image, options: options) }
             try await Task.sleep(for: .milliseconds(20))
             run.cancel()
-            stopping = await clock.measure { _ = await run.result }
-            superseded = run
-        } while (try? await superseded.value) != nil
+            guard case .failure(let error) = await run.result else { continue }
+            #expect(error is CancellationError)
+            quickest = min(quickest, clock.now - start)
+        }
 
         // Assert: it used to run to the end first, with the next run waiting
-        await #expect(throws: CancellationError.self) { try await superseded.value }
-        #expect(stopping < wholeRun / 2, "took \(stopping) to stop, of \(wholeRun) in all")
+        #expect(quickest < wholeRun / 2, "took \(quickest) at best to stop, of \(wholeRun) in all")
     }
 
     // MARK: - Quality target & quality metric

@@ -30,7 +30,7 @@ struct DocumentModelTests {
         // Act: as ImageAlphaDocument does: read, then make its window controllers
         try model.loadImage(from: writeTestPNG(named: "image.png"))
         model.didChangeParameters = { edits += 1 }
-        try await Task.sleep(for: .milliseconds(200))
+        await model.parameterTask?.value
 
         // Assert
         #expect(edits == 0)
@@ -47,7 +47,7 @@ struct DocumentModelTests {
         model.numberOfColors = 128
         model.numberOfColors = 64
         model.numberOfColors = 32
-        try await Task.sleep(for: .milliseconds(200))
+        await model.parameterTask?.value
 
         // Assert
         #expect(edits == 1)
@@ -65,7 +65,7 @@ struct DocumentModelTests {
         model.dithering = dithering
         model.speed = speed
         model.bitDepthSliderValue = 8
-        try await Task.sleep(for: .milliseconds(200))
+        await model.parameterTask?.value
 
         // Assert
         #expect(edits == 0)
@@ -126,8 +126,8 @@ struct DocumentModelTests {
     }
 
     /// Past the parameters' debounce, and any quantizing it set off.
-    @MainActor private func settle(_ model: DocumentModel) async throws {
-        try await Task.sleep(for: .milliseconds(200))
+    @MainActor private func settle(_ model: DocumentModel) async {
+        await model.parameterTask?.value
         while model.isBusy { await Task.yield() }
     }
 
@@ -139,7 +139,7 @@ struct DocumentModelTests {
         let model = DocumentModel()
         model.speed = 10
         try model.loadImage(from: before)
-        try await settle(model)
+        await settle(model)
 
         // Act: the save starts encoding, and the file is read again meanwhile
         let save = Task { try await model.finalPNGData() }
@@ -159,10 +159,10 @@ struct DocumentModelTests {
         model.speed = 10
         model.numberOfColors = 2
         try model.loadImage(from: writePNG(makeRingsImage(), named: "rings.png"))
-        try await settle(model)
+        await settle(model)
         let twoColors = try await model.finalPNGData()
         model.numberOfColors = 4
-        try await settle(model)
+        await settle(model)
 
         // Act: the save starts encoding 4 colours, and meanwhile it's 2 again
         let save = Task { try await model.finalPNGData() }
