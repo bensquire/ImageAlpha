@@ -116,7 +116,10 @@ struct DocumentModelTests {
     private func makeRingsImage() throws -> CGImage {
         let side = 2000
         let rgba: [UInt8] = (0..<(side * side)).flatMap { i -> [UInt8] in
-            let value = UInt8(((i % side * (i % side) + i / side * (i / side)) >> 16) & 3) * 60
+            let x = i % side
+            let y = i / side
+            let ring = (x * x + y * y) >> 16
+            let value = UInt8(ring & 3) * 60
             return [value, value, value, 255]
         }
         return try makeTestCGImage(width: side, height: side, rgba: rgba)

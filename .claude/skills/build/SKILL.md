@@ -127,7 +127,8 @@ make lint && make release && make test
 ```
 
 A newer local Xcode can accept what 26.6 rejects: 27.1 compiled an untyped
-`Data.withUnsafeMutableBytes` closure that 26.6 called ambiguous. When the two
+`Data.withUnsafeMutableBytes` closure that 26.6 called ambiguous, and a line of
+arithmetic in an untyped closure that 26.6 gave up type-checking. When the two
 differ, only CI shows that a change builds.
 
 ## Cleaning
