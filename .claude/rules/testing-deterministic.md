@@ -24,9 +24,10 @@ paths: ["ImageAlphaTests/**/*.swift"]
   them on the model.
 - **No network.** Nothing in the app uses one, and no test should.
 - **Waiting is for something.** An async result is awaited
-  (`try await quantizer.quantize(…)`), not slept for. The one deliberate wait
-  is for `DocumentModel`'s 50 ms debounce: those tests sleep 200 ms, four times
-  it, and assert what happened (`edits == 1`), not when.
+  (`try await quantizer.quantize(…)`), not slept for. `DocumentModel`'s 50 ms
+  debounce is awaited too, through its `parameterTask`. Those tests used to
+  sleep 200 ms, four times it, and one still failed on CI, where the main
+  thread was busy for seconds.
 
 **Incorrect:**
 
