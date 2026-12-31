@@ -170,7 +170,10 @@ struct IndexedPNGEncoderTests {
     func blocksJoinIntoOneStream(height: Int, effort: IndexedPNGEncoder.CompressionEffort) throws {
         // Arrange
         let palette = (0..<256).map { Entry(red: UInt8($0), green: UInt8(255 - $0), blue: 7, alpha: 255) }
-        let pixels = (0..<(255 * height)).map { UInt8(($0 * 7 + $0 / 255 * 31) % 256) }
+        let pixels = (0..<(255 * height)).map { (i: Int) -> UInt8 in
+            let row = i / 255
+            return UInt8(truncatingIfNeeded: i * 7 + row * 31)
+        }
 
         // Act
         let png = try #require(
