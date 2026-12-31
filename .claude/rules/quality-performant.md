@@ -13,14 +13,16 @@ paths: ["*.swift", "Views/**/*.swift"]
 The cost is in a few places, and they are written for the machine:
 
 - **Quantization.** libimagequant took about 450 ms on a 12 MP image. A
-  parameter change waits 50 ms for the slider to settle, `Quantizer` checks
-  `Task.checkCancellation()` before and during the work so a superseded request
-  stops, identical options are skipped, and the last two results are kept so
-  switching modes restores one without quantizing again.
+  parameter change waits 50 ms for the slider to settle, libimagequant asks
+  `Quantizer` as it works whether to go on, so a superseded request stops in
+  about 30 ms (it used to run on for up to 1.5 s, with the next one waiting),
+  identical options are skipped, and the last two results are kept so switching
+  modes restores one without quantizing again.
 - **Encoding.** On the same image the encoder was the slowest phase, 990 ms,
   until `packScanlines` stopped appending byte by byte (410 ms to 2 ms). It is
-  now bound by deflate. Previews use Compression's fast zlib; the level-9 libz
-  encode (2–7 % smaller on large images) runs off the main actor, 400 ms after
+  now bound by deflate, which runs in 128 KB blocks across the cores: level 5
+  for previews (399 ms to 56 ms) and level 9 for saves (3,960 ms to 510 ms, and
+  about 2 % smaller). The level-9 encode runs off the main actor, 400 ms after
   the result settles, and a save asks for it directly through `finalPNGData()`.
 - **The canvas.** Layer-hosting, with the background as a layer, so panning
   moves layers rather than redrawing.

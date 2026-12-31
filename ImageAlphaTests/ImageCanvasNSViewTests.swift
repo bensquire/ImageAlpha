@@ -39,6 +39,36 @@ struct ImageCanvasNSViewTests {
         return brightest
     }
 
+    /// A pinch, which no public initializer makes.
+    private final class PinchEvent: NSEvent {
+        private let amount: CGFloat
+        init(by amount: CGFloat) {
+            self.amount = amount
+            super.init()
+        }
+        required init?(coder: NSCoder) { nil }
+        override var magnification: CGFloat { amount }
+    }
+
+    private func middleButtonEvent(_ type: NSEvent.EventType) throws -> NSEvent {
+        try #require(
+            NSEvent.mouseEvent(
+                with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+
+    /// How wide, in pixels, the image is that a layer shows.
+    private func pixelWidth(of layer: CALayer) throws -> Int {
+        let contents = try #require(layer.contents as CFTypeRef?)
+        try #require(CFGetTypeID(contents) == CGImage.typeID)
+        return unsafeDowncast(contents, to: CGImage.self).width
+    }
+
+    /// The layer the compare split draws the original in.
+    private func originalLayer(of view: ImageCanvasNSView) throws -> CALayer {
+        try #require(view.layer?.sublayers?.first { $0.contents != nil && $0 !== view.imageLayer })
+    }
+
     private func promise(of type: UTType, from view: ImageCanvasNSView) -> NSFilePromiseProvider {
         NSFilePromiseProvider(fileType: type.identifier, delegate: view)
     }
@@ -98,6 +128,94 @@ struct ImageCanvasNSViewTests {
 
         // Assert
         #expect(view.currentZoom == 3)
+    }
+
+    @Test func narrowingTheViewKeepsTheImageInReach() throws {
+        // Arrange: a 100-point image panned to the right edge
+        let view = try makeViewShowingImage(side: 800)
+        view.zoom = 1
+        view.imageOffset = CGPoint(x: 430, y: 0)
+
+        // Act
+        view.setFrameSize(NSSize(width: 500, height: 800))
+
+        // Assert: it used to start at 630, out of sight
+        #expect(view.imageLayer.frame.minX < 500)
+    }
+
+    // MARK: - Zooming
+
+    @Test func pinchingOutShrinksALargeImage() throws {
+        // Arrange: fitted at 0.1×
+        let view = ImageCanvasNSView(frame: NSRect(x: 0, y: 0, width: 40, height: 40))
+        view.originalImage = try makeImage(width: 400, height: 400)
+
+        // Act
+        view.magnify(with: PinchEvent(by: -0.1))
+
+        // Assert: it used to jump up to 0.25×
+        #expect(abs(view.currentZoom - 0.09) < 0.001)
+    }
+
+    @Test func zoomingKeepsTheMiddleOfTheViewInPlace() throws {
+        // Arrange: panned, so that image column 80 is in the middle
+        let view = try makeViewShowingImage()
+        view.zoom = 1
+        view.imageOffset = CGPoint(x: -30, y: 0)
+        view.zoom = 1
+
+        // Act
+        view.zoomIn(nil)
+
+        // Assert
+        let middle = (view.bounds.midX - view.imageLayer.frame.minX) / view.currentZoom
+        #expect(middle == 80)
+    }
+
+    // MARK: - Compare
+
+    @Test func compareDrawsBothSidesAlikeAtFullSize() throws {
+        // Arrange: at 1× the result is drawn unsmoothed
+        let view = try makeViewShowingImage()
+        view.displayImage = try makeImage(width: 100, height: 100)
+        view.splitPosition = 0.5
+
+        // Act
+        view.zoom = 1
+
+        // Assert
+        let original = try originalLayer(of: view)
+        #expect(view.imageLayer.magnificationFilter == .nearest)
+        #expect(original.magnificationFilter == .nearest)
+    }
+
+    @Test func middleButtonShowsTheOriginalWhileHeld() throws {
+        // Arrange: told apart by width, the original 100 and the result 50
+        let view = try makeViewShowingImage()
+        view.displayImage = try makeImage(width: 50, height: 50)
+
+        // Act
+        view.otherMouseDown(with: try middleButtonEvent(.otherMouseDown))
+        let held = try pixelWidth(of: view.imageLayer)
+        view.otherMouseUp(with: try middleButtonEvent(.otherMouseUp))
+
+        // Assert
+        #expect(held == 100)
+        #expect(try pixelWidth(of: view.imageLayer) == 50)
+    }
+
+    @Test func middleButtonLeavesShowOriginalOn() throws {
+        // Arrange
+        let view = try makeViewShowingImage()
+        view.displayImage = try makeImage(width: 50, height: 50)
+        view.showOriginal = true
+
+        // Act
+        view.otherMouseDown(with: try middleButtonEvent(.otherMouseDown))
+        view.otherMouseUp(with: try middleButtonEvent(.otherMouseUp))
+
+        // Assert: letting go used to turn it off
+        #expect(try pixelWidth(of: view.imageLayer) == 100)
     }
 
     // MARK: - Appearance

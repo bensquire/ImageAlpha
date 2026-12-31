@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 
 @testable import ImageAlpha
@@ -63,15 +63,15 @@ struct PreferencesTests {
         }
     }
 
-    // MARK: - Dithering tri-state
+    // MARK: - Dithering
 
-    @Test func ditheringIsNilWhenUnset() throws {
+    @Test func ditheringIsOffWhenUnset() throws {
         try withTemporaryDefaults {
             // Act
             let dithering = Preferences.dithering
 
             // Assert
-            #expect(dithering == nil)
+            #expect(!dithering)
         }
     }
 
@@ -89,19 +89,6 @@ struct PreferencesTests {
         }
     }
 
-    @Test func ditheringSetToNilClearsStoredValue() throws {
-        try withTemporaryDefaults {
-            // Arrange
-            Preferences.dithering = true
-
-            // Act
-            Preferences.dithering = nil
-
-            // Assert
-            #expect(Preferences.dithering == nil)
-        }
-    }
-
     // MARK: - ImageOptim
 
     @Test(arguments: [true, false])
@@ -115,6 +102,40 @@ struct PreferencesTests {
 
             // Assert
             #expect(optimize == value)
+        }
+    }
+
+    // MARK: - Tools menu
+
+    /// The titles ticked in one of the Tools menu's submenus.
+    @MainActor private func ticked(in submenu: String) -> [String] {
+        let items = AppDelegate().buildToolsMenu().item(withTitle: submenu)?.submenu?.items ?? []
+        return items.filter { $0.state == .on }.map(\.title)
+    }
+
+    @MainActor @Test func theQualityMenuOpensWithTheSpeedInUseTicked() throws {
+        try withTemporaryDefaults {
+            // Arrange
+            Preferences.speed = 6
+
+            // Act
+            let titles = ticked(in: "Quality")
+
+            // Assert: nothing was ticked until you chose something
+            #expect(titles == ["Fast"])
+        }
+    }
+
+    @MainActor @Test func theDitheringMenuOpensWithTheChoiceInUseTicked() throws {
+        try withTemporaryDefaults {
+            // Arrange
+            Preferences.dithering = true
+
+            // Act
+            let titles = ticked(in: "Dithering")
+
+            // Assert
+            #expect(titles == ["Dithered"])
         }
     }
 }

@@ -24,7 +24,7 @@ or a file format, ask whether the OS has one. It usually does.
   `NSFilePromiseProvider` for dragging out, and `NSFilePromiseReceiver` for
   images dragged in from Photos, Mail or a browser.
 - **Pixels and compression** are vImage for reading straight-alpha sRGB, and
-  Compression and libz for deflate.
+  libz for deflate.
 - **Controls** are SwiftUI's, labelled for VoiceOver even when the label is
   hidden; cursors are `NSCursor`'s; colours follow the view's appearance.
 - **Opening another app or a page** is `NSWorkspace`.

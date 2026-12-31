@@ -11,7 +11,7 @@ paths: ["ImageAlphaTests/**/*.swift"]
 **Impact: MEDIUM**
 
 A test is first for what it proves, then as cheap as that allows — never the
-other way round. The 100 tests (a parameterised test counts once) take 0.3 s; `make test` takes 6–10 s warm,
+other way round. The 132 tests (a parameterised test counts once) take 0.7 s; `make test` takes 6–10 s warm,
 nearly all of it the build. Speed is bought by not paying for what the test
 doesn't need: images are built in memory, most of them 64×64 or smaller; a rule about one
 unit is pinned on that unit (`packScanlines` on an index array,

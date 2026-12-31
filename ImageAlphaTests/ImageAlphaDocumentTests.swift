@@ -48,6 +48,162 @@ struct ImageAlphaDocumentTests {
         #expect(try Data(contentsOf: url) == original)
     }
 
+    // MARK: - Saving
+
+    private func open(_ url: URL) throws -> ImageAlphaDocument {
+        let document = try ImageAlphaDocument(contentsOf: url, ofType: "public.png")
+        document.optimize = { _ in false }
+        return document
+    }
+
+    @Test func savingStraightAfterAChangeWritesWhatWasAskedFor() async throws {
+        // Arrange: a first result with far more than 4 colours
+        let url = try writeGradientPNG(named: "gradient.png")
+        let document = try open(url)
+        _ = try await document.model.finalPNGData()
+
+        // Act
+        document.model.numberOfColors = 4
+        try await document.save(to: url, ofType: "public.png", for: .saveOperation)
+
+        // Assert: the file used to hold the first result, and the document
+        // counted as saved
+        let saved = try #require(DecodedImage(pngData: Data(contentsOf: url)))
+        #expect(uniqueColors(in: saved.rgba).count <= 4)
+    }
+
+    @Test func savingBeforeTheFirstResultWaitsForIt() async throws {
+        // Arrange
+        let url = try writeGradientPNG(named: "gradient.png")
+        let document = try open(url)
+
+        // Act
+        try await document.save(to: url, ofType: "public.png", for: .saveOperation)
+
+        // Assert: IHDR byte 25 is the color type; 3 means indexed
+        #expect(try Data(contentsOf: url)[25] == 3)
+    }
+
+    @Test func twentyFourBitAfterAnOverwriteGivesBackTheOriginal() async throws {
+        // Arrange: overwritten at 4 colours
+        let url = try writeGradientPNG(named: "gradient.png")
+        let original = try Data(contentsOf: url)
+        let document = try open(url)
+        document.model.numberOfColors = 4
+        try await document.save(to: url, ofType: "public.png", for: .saveOperation)
+
+        // Act
+        document.model.numberOfColors = 257
+        try await document.save(to: url, ofType: "public.png", for: .saveOperation)
+
+        // Assert: the canvas shows the original, so that's what is written
+        #expect(try Data(contentsOf: url) == original)
+    }
+
+    /// An open document whose file another app has since written.
+    private func openThenChangeFile() throws -> (document: ImageAlphaDocument, changed: Date) {
+        let url = try writeGradientPNG(named: "gradient.png")
+        let document = try open(url)
+        let changed = Date(timeIntervalSinceReferenceDate: 900_000_000)
+        try FileManager.default.setAttributes([.modificationDate: changed], ofItemAtPath: url.path)
+        return (document, changed)
+    }
+
+    @Test func overwritingWhatImageOptimWroteNeedsNoSecondQuestion() throws {
+        // Arrange
+        let (document, changed) = try openThenChangeFile()
+        document.isWithImageOptim = true
+
+        // Act
+        document.acceptImageOptimsChange()
+
+        // Assert: NSDocument asks when this isn't the file's date
+        #expect(document.fileModificationDate == changed)
+    }
+
+    @Test func overwritingWhatAnotherAppWroteStillAsks() throws {
+        // Arrange: never handed to ImageOptim
+        let (document, changed) = try openThenChangeFile()
+
+        // Act
+        document.acceptImageOptimsChange()
+
+        // Assert
+        #expect(document.fileModificationDate != changed)
+    }
+
+    @Test func aSaveImageOptimDoesNotGetEndsTheException() async throws {
+        // Arrange: open(_:) has nothing to hand the file to
+        let url = try writeGradientPNG(named: "gradient.png")
+        let document = try open(url)
+        document.isWithImageOptim = true
+
+        // Act
+        try await document.save(to: url, ofType: "public.png", for: .saveOperation)
+
+        // Assert
+        #expect(!document.isWithImageOptim)
+    }
+
+    @Test func readingTheFileAgainEndsTheException() throws {
+        // Arrange
+        let url = try writeGradientPNG(named: "gradient.png")
+        let document = try open(url)
+        document.isWithImageOptim = true
+
+        // Act: as Revert does
+        try document.read(from: url, ofType: "public.png")
+
+        // Assert
+        #expect(!document.isWithImageOptim)
+    }
+
+    @Test func aDragOutIsNamedAfterTheFileSavedAs() async throws {
+        // Arrange
+        let document = try open(writeGradientPNG(named: "before.png"))
+        let url = try makeTemporaryDirectory().appendingPathComponent("after.png")
+
+        // Act
+        try await document.save(to: url, ofType: "public.png", for: .saveAsOperation)
+
+        // Assert
+        #expect(document.promisedPNG?.fileName == "after-quantized.png")
+    }
+
+    // MARK: - Dropping
+
+    @Test func aWindowWithNothingInItIsBlank() {
+        // Act / Assert
+        #expect(ImageAlphaDocument().isBlank)
+    }
+
+    @Test func aPromisedImageKeepsItsName() throws {
+        // Arrange
+        let url = try writeTestPNG(named: "promised beach.png")
+
+        // Act
+        ImageAlphaDocument.openDropped([url], areCopies: true, onto: nil)
+
+        // Assert: AppKit called it "promised beach copy". Closed before the
+        // window can be drawn.
+        let document = try #require(
+            NSDocumentController.shared.documents.first { $0.displayName.contains("promised beach") })
+        let title = document.windowControllers.first?.window?.title
+        document.close()
+        #expect(document.displayName == "promised beach")
+        #expect(title?.contains("copy") == false)
+    }
+
+    @Test func aPromisedImageIsNotBlankThoughItHasNoFile() throws {
+        // Arrange: as duplicateDocument(withContentsOf:…) opens a promised file
+        let url = try writeTestPNG(named: "promised.png")
+        let document = try ImageAlphaDocument(for: nil, withContentsOf: url, ofType: "public.png")
+
+        // Assert: it used to be closed, unsaved, by the next drop
+        #expect(document.fileURL == nil)
+        #expect(!document.isBlank)
+    }
+
     // MARK: - Reading
 
     @Test func readingLoadsTheImage() throws {

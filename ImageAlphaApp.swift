@@ -15,8 +15,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Build menu bar early so it's ready before any windows
         NSApp.mainMenu = buildMainMenu()
-        updateDitheringMenuState()
-        updateSpeedMenuState()
     }
 
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {
@@ -25,6 +23,23 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
         true
+    }
+
+    /// Waits for saves in progress. NSDocument asks about edited documents, but
+    /// an unedited one can be saving too, and quitting 0.5 s into overwriting a
+    /// 12 MP image left the file as it was. A save that fails keeps the app
+    /// open, with NSDocument's error on screen.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let saves = ImageAlphaDocument.savesInProgress
+        guard !saves.isEmpty else { return .terminateNow }
+        Task { @MainActor in
+            var allSaved = true
+            for save in saves where await !save.value {
+                allSaved = false
+            }
+            sender.reply(toApplicationShouldTerminate: allSaved)
+        }
+        return .terminateLater
     }
 
     // MARK: - Menu Construction
@@ -106,42 +121,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Tools menu
         let toolsMenuItem = NSMenuItem()
         mainMenu.addItem(toolsMenuItem)
-        let toolsMenu = NSMenu(title: "Tools")
-        toolsMenuItem.submenu = toolsMenu
-        let ditherSubmenu = NSMenu(title: "Dithering")
-        let ditherItem = NSMenuItem(title: "Dithering", action: nil, keyEquivalent: "")
-        ditherItem.submenu = ditherSubmenu
-        toolsMenu.addItem(ditherItem)
-
-        let auto = ditherSubmenu.addItem(
-            withTitle: "Automatic", action: #selector(setDitheringAutomatic(_:)), keyEquivalent: "")
-        auto.tag = -1
-        ditherSubmenu.addItem(.separator())
-        let on = ditherSubmenu.addItem(
-            withTitle: "Dithered", action: #selector(setDitheringOn(_:)), keyEquivalent: "")
-        on.tag = 1
-        let off = ditherSubmenu.addItem(
-            withTitle: "No Dithering", action: #selector(setDitheringOff(_:)), keyEquivalent: "")
-        off.tag = 0
-
-        // Speed submenu
-        let speedSubmenu = NSMenu(title: "Quality")
-        let speedItem = NSMenuItem(title: "Quality", action: nil, keyEquivalent: "")
-        speedItem.submenu = speedSubmenu
-        toolsMenu.addItem(speedItem)
-
-        let speedEntries: [(String, Int)] = [
-            ("Best (slowest)", 1),
-            ("High", 2),
-            ("Default", 3),
-            ("Fast", 6),
-            ("Fastest (lowest quality)", 10),
-        ]
-        for (title, speed) in speedEntries {
-            let item = speedSubmenu.addItem(
-                withTitle: title, action: #selector(setSpeed(_:)), keyEquivalent: "")
-            item.tag = speed
-        }
+        toolsMenuItem.submenu = buildToolsMenu()
 
         // Window menu
         let windowMenuItem = NSMenuItem()
@@ -169,6 +149,43 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.helpMenu = helpMenu
 
         return mainMenu
+    }
+
+    /// Each submenu opens with the preference in use ticked.
+    func buildToolsMenu() -> NSMenu {
+        let toolsMenu = NSMenu(title: "Tools")
+        let ditherSubmenu = NSMenu(title: "Dithering")
+        let ditherItem = NSMenuItem(title: "Dithering", action: nil, keyEquivalent: "")
+        ditherItem.submenu = ditherSubmenu
+        toolsMenu.addItem(ditherItem)
+
+        for (title, isDithered) in [("Dithered", true), ("No Dithering", false)] {
+            let item = ditherSubmenu.addItem(
+                withTitle: title, action: #selector(setDithering(_:)), keyEquivalent: "")
+            item.tag = isDithered ? 1 : 0
+            item.state = isDithered == Preferences.dithering ? .on : .off
+        }
+
+        // Speed submenu
+        let speedSubmenu = NSMenu(title: "Quality")
+        let speedItem = NSMenuItem(title: "Quality", action: nil, keyEquivalent: "")
+        speedItem.submenu = speedSubmenu
+        toolsMenu.addItem(speedItem)
+
+        let speedEntries: [(String, Int)] = [
+            ("Best (slowest)", 1),
+            ("High", 2),
+            ("Default", 3),
+            ("Fast", 6),
+            ("Fastest (lowest quality)", 10),
+        ]
+        for (title, speed) in speedEntries {
+            let item = speedSubmenu.addItem(
+                withTitle: title, action: #selector(setSpeed(_:)), keyEquivalent: "")
+            item.tag = speed
+            item.state = speed == Preferences.speed ? .on : .off
+        }
+        return toolsMenu
     }
 
     // MARK: - Help
@@ -219,12 +236,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func selectMenuItem(withTag tag: Int, in menu: NSMenu) {
-        for item in menu.items {
-            item.state = item.tag == tag ? .on : .off
-        }
-    }
-
     private func forEachDocument(_ body: (ImageAlphaDocument) -> Void) {
         for doc in NSDocumentController.shared.documents {
             if let alphaDoc = doc as? ImageAlphaDocument {
@@ -235,37 +246,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Dithering Menu
 
-    @objc func setDitheringAutomatic(_ sender: NSMenuItem) {
-        setDitheredPreference(tag: -1, sender: sender)
-    }
-
-    @objc func setDitheringOn(_ sender: NSMenuItem) {
-        setDitheredPreference(tag: 1, sender: sender)
-    }
-
-    @objc func setDitheringOff(_ sender: NSMenuItem) {
-        setDitheredPreference(tag: 0, sender: sender)
-    }
-
-    private func setDitheredPreference(tag: Int, sender: NSMenuItem) {
+    @objc func setDithering(_ sender: NSMenuItem) {
+        Preferences.dithering = sender.tag == 1
         selectMenuItem(sender)
-        Preferences.dithering = tag < 0 ? nil : (tag != 0)
         forEachDocument { $0.model.updateDithering() }
-    }
-
-    private func updateDitheringMenuState() {
-        let tag: Int
-        if let val = Preferences.dithering {
-            tag = val ? 1 : 0
-        } else {
-            tag = -1
-        }
-        if let toolsMenu = NSApp.mainMenu?.item(withTitle: "Tools")?.submenu,
-            let ditherItem = toolsMenu.item(withTitle: "Dithering"),
-            let ditherMenu = ditherItem.submenu
-        {
-            selectMenuItem(withTag: tag, in: ditherMenu)
-        }
     }
 
     // MARK: - Speed Menu
@@ -273,24 +257,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func setSpeed(_ sender: NSMenuItem) {
         Preferences.speed = sender.tag
         selectMenuItem(sender)
-        updateSpeedMenuState()
         forEachDocument { $0.model.updateSpeed() }
     }
-
-    private func updateSpeedMenuState() {
-        let activeSpeed = Preferences.speed
-        if let toolsMenu = NSApp.mainMenu?.item(withTitle: "Tools")?.submenu {
-            let speedItem = toolsMenu.items.first(where: { $0.submenu?.title == "Quality" })
-            if let speedMenu = speedItem?.submenu {
-                var selectedTitle = "Default"
-                for item in speedMenu.items {
-                    let match = item.tag == activeSpeed
-                    item.state = match ? .on : .off
-                    if match { selectedTitle = item.title }
-                }
-                speedItem?.title = "Quality — \(selectedTitle)"
-            }
-        }
-    }
-
 }

@@ -50,7 +50,10 @@ actor Quantizer {
 
     private static let srgb = CGColorSpace(name: CGColorSpace.sRGB)
 
-    func quantize(cgImage: CGImage, options: QuantizationOptions) throws -> QuantizationResult {
+    /// `density` passes through to the PNG, since a CGImage doesn't carry it.
+    func quantize(
+        cgImage: CGImage, options: QuantizationOptions, density: IndexedPNGEncoder.PixelDensity? = nil
+    ) throws -> QuantizationResult {
         // Slider scrubbing queues multiple requests on this actor; skip any
         // whose task was already cancelled by a newer request.
         try Task.checkCancellation()
@@ -79,20 +82,22 @@ actor Quantizer {
         }
         defer { liq_image_destroy(liqImage) }
 
-        try Task.checkCancellation()
         var resultPtr: OpaquePointer?
         let quantErr = liq_image_quantize(liqImage, attr, &resultPtr)
+        if quantErr == LIQ_ABORTED { throw CancellationError() }
         guard quantErr == LIQ_OK, let result = resultPtr else {
             throw QuantizationError.failedToQuantize(quantErr)
         }
         defer { liq_result_destroy(result) }
 
         liq_set_dithering_level(result, options.dithering ? 1.0 : 0.0)
+        liq_result_set_progress_callback(result, Self.continueUnlessCancelled, nil)
 
         let remapped = UnsafeMutablePointer<UInt8>.allocate(capacity: pixelCount)
         defer { remapped.deallocate() }
 
         let remapErr = liq_write_remapped_image(result, liqImage, remapped, pixelCount)
+        if remapErr == LIQ_ABORTED { throw CancellationError() }
         guard remapErr == LIQ_OK else {
             throw QuantizationError.failedToRemap(remapErr)
         }
@@ -113,8 +118,10 @@ actor Quantizer {
             }
         }
         let indices = [UInt8](UnsafeBufferPointer(start: remapped, count: pixelCount))
-        let bitmap = IndexedBitmap(width: width, height: height, palette: paletteEntries, pixels: indices)
+        let bitmap = IndexedBitmap(
+            width: width, height: height, palette: paletteEntries, pixels: indices, density: density)
 
+        try Task.checkCancellation()
         // Encode a real indexed PNG (PLTE + tRNS) by hand; see IndexedPNGEncoder
         // for why ImageIO isn't used.
         guard let pngData = IndexedPNGEncoder.encode(bitmap) else {
@@ -146,7 +153,7 @@ actor Quantizer {
     /// /documentation/accelerate/vimagebuffer_initwithcgimage(_:_:_:_:_:)
     /// sRGB, not device RGB, which is "not recommended when color preservation
     /// is important". /documentation/coregraphics/cgcolorspacecreatedevicergb()
-    private static func readStraightRGBA(_ cgImage: CGImage, into destination: UnsafeMutableRawPointer)
+    static func readStraightRGBA(_ cgImage: CGImage, into destination: UnsafeMutableRawPointer)
         -> Bool
     {
         guard let srgb,
@@ -172,7 +179,14 @@ actor Quantizer {
             == kvImageNoError
     }
 
+    /// libimagequant asks this as it works, and stops at 0. Without it a
+    /// superseded run at speed 1 kept the next one waiting 1.5 s on a 12 MP image.
+    private static let continueUnlessCancelled: @convention(c) (Float, UnsafeMutableRawPointer?) -> Int32 = {
+        _, _ in Task.isCancelled ? 0 : 1
+    }
+
     private static func configure(_ attr: OpaquePointer, with options: QuantizationOptions) {
+        liq_attr_set_progress_callback(attr, continueUnlessCancelled, nil)
         liq_set_max_colors(attr, Int32(min(options.numberOfColors, 256)))
         liq_set_speed(attr, Int32(options.speed))
         if let target = options.qualityTarget {
@@ -188,20 +202,21 @@ actor Quantizer {
         width: Int,
         height: Int
     ) -> NSImage? {
-        let pixelCount = width * height
-        var outputPixels = [UInt8](repeating: 0, count: pixelCount * 4)
-        for i in 0..<pixelCount {
-            let color = palette[Int(indices[i])]
-            let offset = i * 4
-            outputPixels[offset + 0] = color.red
-            outputPixels[offset + 1] = color.green
-            outputPixels[offset + 2] = color.blue
-            outputPixels[offset + 3] = color.alpha
+        var outputPixels = Data(count: indices.count * 4)
+        outputPixels.withUnsafeMutableBytes { bytes in
+            for (i, index) in indices.enumerated() {
+                let color = palette[Int(index)]
+                let offset = i * 4
+                bytes[offset + 0] = color.red
+                bytes[offset + 1] = color.green
+                bytes[offset + 2] = color.blue
+                bytes[offset + 3] = color.alpha
+            }
         }
 
         // sRGB, like the palette it shows, so the preview matches the saved file.
         guard let srgb,
-            let dataProvider = CGDataProvider(data: Data(outputPixels) as CFData),
+            let dataProvider = CGDataProvider(data: outputPixels as CFData),
             let outputCGImage = CGImage(
                 width: width,
                 height: height,

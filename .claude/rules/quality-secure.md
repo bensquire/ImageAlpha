@@ -27,8 +27,10 @@ paths: ["*.swift", "Views/**/*.swift", "ImageAlpha.entitlements", "Makefile", ".
   into them.
 - **Nothing is overwritten without asking.** Every save to the open file goes
   through `save(withDelegate:didSave:contextInfo:)` and its "Overwrite original
-  file?" alert, then NSDocument's own save, which also notices if another app
-  changed the file. A drag out writes with `.withoutOverwriting`.
+  file?" alert, then NSDocument's own save, which also asks if another app
+  changed the file. The exception is a file just handed to ImageOptim, whose
+  change is expected (`acceptImageOptimsChange`). A drag out writes with
+  `.withoutOverwriting`.
 - **Signed, hardened and notarised.** `make sign` signs with Developer ID, the
   hardened runtime and the entitlements; `release.yml` notarises and staples
   the DMG.

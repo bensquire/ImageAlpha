@@ -11,9 +11,9 @@ paths: ["ImageAlphaTests/**/*.swift"]
 **Impact: HIGH**
 
 - **Fixtures are generated.** Images come from `makeTestCGImage` and the
-  builders in each suite; pseudo-random pixels come from a seeded generator
-  written in the test (the LCG in
-  `indexedOutputIsSmallerThanImageIORGBAEncoding`), not `Int.random`.
+  builders in each suite; pseudo-random pixels come from the shared
+  seeded generator (`SeededNoise`, or `makeNoiseImage` for a whole image), not
+  `Int.random`.
 - **Files go in their own temporary directory** (`makeTemporaryDirectory`,
   `writeTemporaryFile`, `writeTestPNG`), so no test sees another's files or
   depends on the order tests run in.
@@ -38,10 +38,7 @@ let url = FileManager.default.temporaryDirectory.appendingPathComponent("image.p
 **Correct:**
 
 ```swift
-var seed: UInt64 = 0x2545_F491_4F6C_DD1D
-let pixels: [UInt8] = (0..<(width * height)).map { _ in
-    seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-    return UInt8((seed >> 33) % 16)
-}
+var noise = SeededNoise()
+let pixels = (0..<(width * height)).map { _ in UInt8(noise.next() % 16) }
 let url = try writeTestPNG(named: "image.png")   // its own directory
 ```
