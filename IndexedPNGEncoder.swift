@@ -216,7 +216,7 @@ enum IndexedPNGEncoder {
 
             // deflateBound(_:_:) leaves out the flush's own few bytes.
             var out = Data(count: Int(deflateBound(stream, uLong(range.count))) + 16)
-            let isComplete = out.withUnsafeMutableBytes { buffer in
+            let isComplete = out.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
                 stream.pointee.next_in = UnsafeMutablePointer(mutating: base + range.lowerBound)
                 stream.pointee.avail_in = uInt(range.count)
                 stream.pointee.next_out = buffer.bindMemory(to: UInt8.self).baseAddress

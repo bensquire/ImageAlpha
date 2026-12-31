@@ -203,7 +203,7 @@ actor Quantizer {
         height: Int
     ) -> NSImage? {
         var outputPixels = Data(count: indices.count * 4)
-        outputPixels.withUnsafeMutableBytes { bytes in
+        outputPixels.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
             for (i, index) in indices.enumerated() {
                 let color = palette[Int(index)]
                 let offset = i * 4
