@@ -23,8 +23,7 @@ or a file format, ask whether the OS has one. It usually does.
 - **Copy and drag** are `NSPasteboardItem` (PNG and TIFF on one item),
   `NSFilePromiseProvider` for dragging out, and `NSFilePromiseReceiver` for
   images dragged in from Photos, Mail or a browser.
-- **Pixels and compression** are vImage for reading straight-alpha sRGB, and
-  libz for deflate.
+- **Pixels** are vImage, for reading straight-alpha sRGB.
 - **Previews** are a Metal shader drawing into an `IOSurface`. Core Image's
   `CIPalettize` looked like the system's answer, but it leaves alpha out of the
   match: given 256 colours for `dice.png`, it drew 6,222.
@@ -35,6 +34,12 @@ or a file format, ask whether the OS has one. It usually does.
 When the system can't do the job, say so in a comment with the page that shows
 it, as `IndexedPNGEncoder` does: ImageIO documents no way to write a palette,
 so the indexed PNG is written by hand.
+
+Deflate is the one thing the system has and the app replaces. libz is on every
+Mac, and `libdeflate/` is a copy of another library, at 40 KB of code. It stays
+because the size of the file is what the app is for: saved files are 1 to 9 %
+smaller than libz's best, and a result is ready in half the time. Anything else
+that duplicates the system needs a case as plain as that, put to the user first.
 
 Native is not generic: the canvas, the compare split and the status line are
 the app's own work, built from the system's parts.

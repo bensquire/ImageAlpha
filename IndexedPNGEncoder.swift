@@ -32,13 +32,15 @@ enum IndexedPNGEncoder {
         var pixelsPerMeterY: UInt32
     }
 
-    /// The raw value is zlib's level.
+    /// The raw value is libdeflate's level.
     enum CompressionEffort: Int32 {
-        /// Used for interactive previews.
-        case fast = 5
-        /// A few percent smaller and up to ten times slower. Used for the
-        /// file that actually gets saved.
-        case maximum = 9
+        /// For a result as soon as it's in. On a 12 MP photo, 23 ms for 4.38 MB;
+        /// the system's libz took 49 ms at level 5, for 4.47.
+        case fast = 6
+        /// For the file that actually gets saved: 4.04 MB in 0.2 s, where libz's
+        /// best was 4.34 in 0.16. Levels 10 and 11 are quicker, but lose to libz
+        /// on gradients: 81 KB at level 10, where libz made 61 and this makes 60.
+        case maximum = 12
     }
 
     /// Convenience for callers that carry the encoder's input as one value.
@@ -159,80 +161,55 @@ enum IndexedPNGEncoder {
         return out
     }
 
-    /// Fixed, so that a file doesn't depend on how many cores made it.
-    private static let blockSize = 128 << 10
-
-    /// A zlib stream, as PNG's IDAT requires, deflated in blocks across the
-    /// cores. On a 12 MP image that took level 5 from 399 to 56 ms and level 9
-    /// from 3,960 to 510 ms, for a size within 0.2 % of one unbroken stream's.
-    static func zlibCompress(_ source: [UInt8], effort: CompressionEffort) -> Data? {
+    /// A zlib stream, as PNG's IDAT requires, deflated in pieces across the
+    /// cores: 0.2 s on a 12 MP photo rather than 1.5. Matches don't reach back
+    /// across a seam, which costs 0.5 % at this size. The size is fixed, so that
+    /// a file doesn't depend on how many cores made it.
+    static func zlibCompress(
+        _ source: [UInt8], effort: CompressionEffort, pieceSize: Int = 512 << 10
+    ) -> Data? {
         guard !source.isEmpty else { return nil }
-        let blockCount = (source.count + blockSize - 1) / blockSize
-        var blocks = [Data?](repeating: nil, count: blockCount)
+        let pieceCount = (source.count + pieceSize - 1) / pieceSize
+        var pieces = [[UInt8]?](repeating: nil, count: pieceCount)
         source.withUnsafeBufferPointer { bytes in
-            blocks.withUnsafeMutableBufferPointer { blocks in
+            pieces.withUnsafeMutableBufferPointer { pieces in
                 // Each iteration writes only its own element.
-                DispatchQueue.concurrentPerform(iterations: blockCount) { index in
-                    let start = index * blockSize
-                    blocks[index] = deflateBlock(
-                        start..<min(start + blockSize, bytes.count), of: bytes, effort: effort)
+                DispatchQueue.concurrentPerform(iterations: pieceCount) { index in
+                    let start = index * pieceSize
+                    let piece = bytes[start..<min(start + pieceSize, bytes.count)]
+                    pieces[index] = deflate(
+                        UnsafeBufferPointer(rebasing: piece), isLast: index == pieceCount - 1, effort: effort)
                 }
             }
         }
 
         var out = Data([0x78, 0x9C])
-        for block in blocks {
-            guard let block else { return nil }
-            out.append(block)
+        for piece in pieces {
+            guard let piece else { return nil }
+            out.append(contentsOf: piece)
         }
         out.appendBigEndian(adler32(source))
         return out
     }
 
-    /// One block of raw deflate. It starts with the 32 KB before it as its
-    /// dictionary, so matches reach back across the seam, and unless it is the
-    /// last it ends in a sync flush, on a byte boundary where the next can join.
-    private static func deflateBlock(
-        _ range: Range<Int>, of source: UnsafeBufferPointer<UInt8>, effort: CompressionEffort
-    ) -> Data? {
-        guard let base = source.baseAddress else { return nil }
-        let isLast = range.upperBound == source.count
-        var stream = z_stream()
-        // One pointer throughout: libz keeps the stream's address and checks it.
-        return withUnsafeMutablePointer(to: &stream) { stream in
-            // Negative window bits: no zlib header, which belongs to the whole.
-            guard
-                deflateInit2_(
-                    stream, effort.rawValue, Z_DEFLATED, -MAX_WBITS, MAX_MEM_LEVEL, Z_DEFAULT_STRATEGY,
-                    ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK
-            else { return nil }
-            defer { deflateEnd(stream) }
-
-            let windowLength = min(range.lowerBound, 1 << MAX_WBITS)
-            if windowLength > 0 {
-                let window = base + range.lowerBound - windowLength
-                guard deflateSetDictionary(stream, window, uInt(windowLength)) == Z_OK else { return nil }
-            }
-
-            // deflateBound(_:_:) leaves out the flush's own few bytes.
-            var out = Data(count: Int(deflateBound(stream, uLong(range.count))) + 16)
-            let isComplete = out.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
-                stream.pointee.next_in = UnsafeMutablePointer(mutating: base + range.lowerBound)
-                stream.pointee.avail_in = uInt(range.count)
-                stream.pointee.next_out = buffer.bindMemory(to: UInt8.self).baseAddress
-                stream.pointee.avail_out = uInt(buffer.count)
-                let status = deflate(stream, isLast ? Z_FINISH : Z_SYNC_FLUSH)
-                return status == (isLast ? Z_STREAM_END : Z_OK)
-                    && stream.pointee.avail_in == 0 && stream.pointee.avail_out > 0
-            }
-            guard isComplete else { return nil }
-            out.count = Int(stream.pointee.total_out)
-            return out
+    /// One piece of raw deflate. Unless it's the last it ends on a byte
+    /// boundary with the stream still open, so that the next can be appended.
+    private static func deflate(
+        _ piece: UnsafeBufferPointer<UInt8>, isLast: Bool, effort: CompressionEffort
+    ) -> [UInt8]? {
+        guard let compressor = libdeflate_alloc_compressor(effort.rawValue) else { return nil }
+        defer { libdeflate_free_compressor(compressor) }
+        let bound =
+            libdeflate_deflate_compress_bound(compressor, piece.count) + Int(LIBDEFLATE_PIECE_END_NBYTES)
+        let compress = isLast ? libdeflate_deflate_compress : libdeflate_deflate_compress_piece
+        let out = [UInt8](unsafeUninitializedCapacity: bound) { buffer, count in
+            count = compress(compressor, piece.baseAddress, piece.count, buffer.baseAddress, bound)
         }
+        return out.isEmpty ? nil : out
     }
 
-    // Checksums come from libz too; these wrappers only adapt Swift types to
-    // the C signatures.
+    // Checksums come from the system's libz; these wrappers only adapt Swift
+    // types to the C signatures.
 
     static func adler32(_ bytes: [UInt8]) -> UInt32 {
         bytes.withUnsafeBufferPointer { buf in

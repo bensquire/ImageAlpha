@@ -23,6 +23,8 @@
 		AA30000100000032 /* ImageCanvasNSView+ZoomScale.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA30001000000032 /* ImageCanvasNSView+ZoomScale.swift */; };
 		AA30000100000031 /* Preferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA30001000000031 /* Preferences.swift */; };
 		AA30000100000041 /* PreviewRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA30001000000041 /* PreviewRenderer.swift */; };
+		AA30000100000050 /* deflate_compress.c in Sources */ = {isa = PBXBuildFile; fileRef = AA30001000000050 /* deflate_compress.c */; settings = {COMPILER_FLAGS = "-O2 -w"; }; };
+		AA30000100000051 /* utils.c in Sources */ = {isa = PBXBuildFile; fileRef = AA30001000000051 /* utils.c */; settings = {COMPILER_FLAGS = "-O2 -w"; }; };
 		8D15AC340486D014006FF6A4 /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1058C7A7FEA54F5311CA2CBB /* Cocoa.framework */; };
 		5A1C388D1F2A3D0400E21DAC /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5A1C38831F2A3CDB00E21DAC /* QuartzCore.framework */; };
 		AA30000100000010 /* libimagequant_sys.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AA30001000000010 /* libimagequant_sys.a */; };
@@ -77,6 +79,9 @@
 		AA30001000000032 /* ImageCanvasNSView+ZoomScale.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ImageCanvasNSView+ZoomScale.swift"; sourceTree = "<group>"; };
 		AA30001000000031 /* Preferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Preferences.swift; sourceTree = "<group>"; };
 		AA30001000000041 /* PreviewRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewRenderer.swift; sourceTree = "<group>"; };
+		AA30001000000050 /* deflate_compress.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; name = deflate_compress.c; path = lib/deflate_compress.c; sourceTree = "<group>"; };
+		AA30001000000051 /* utils.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; name = utils.c; path = lib/utils.c; sourceTree = "<group>"; };
+		AA30001000000052 /* libdeflate.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = libdeflate.h; sourceTree = "<group>"; };
 		AA3000100000000C /* ImageAlpha-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "ImageAlpha-Bridging-Header.h"; sourceTree = "<group>"; };
 		AA3000100000000D /* libimagequant.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = libimagequant.h; sourceTree = "<group>"; };
 		AA3000100000000E /* ImageAlpha.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ImageAlpha.entitlements; sourceTree = "<group>"; };
@@ -122,6 +127,7 @@
 				AA30002000000002 /* Views */,
 				AA30002000000003 /* Resources */,
 				AA30002000000004 /* Frameworks */,
+				AA30002000000005 /* libdeflate */,
 				BB30002000000001 /* ImageAlphaTests */,
 				19C28FB0FE9D524F11CA2CBB /* Products */,
 				5AED10DB139BAC1400FF5C69 /* release.xcconfig */,
@@ -162,6 +168,16 @@
 			);
 			name = Views;
 			path = Views;
+			sourceTree = "<group>";
+		};
+		AA30002000000005 /* libdeflate */ = {
+			isa = PBXGroup;
+			children = (
+				AA30001000000050 /* deflate_compress.c */,
+				AA30001000000051 /* utils.c */,
+				AA30001000000052 /* libdeflate.h */,
+			);
+			path = libdeflate;
 			sourceTree = "<group>";
 		};
 		AA30002000000003 /* Resources */ = {
@@ -319,6 +335,8 @@
 				AA30000100000030 /* IndexedPNGEncoder.swift in Sources */,
 				AA30000100000031 /* Preferences.swift in Sources */,
 				AA30000100000041 /* PreviewRenderer.swift in Sources */,
+				AA30000100000050 /* deflate_compress.c in Sources */,
+				AA30000100000051 /* utils.c in Sources */,
 				AA30000100000032 /* ImageCanvasNSView+ZoomScale.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

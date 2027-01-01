@@ -21,7 +21,7 @@ The places the app grows are enumerations with one mechanism behind each:
 - A **quantization mode** is a `QuantizationMode` case, and
   `DocumentModel.effectiveOptions` is the one place it becomes options.
 - A **compression effort** is an `IndexedPNGEncoder.CompressionEffort` case,
-  whose raw value is the zlib level it means.
+  whose raw value is the libdeflate level it means.
 
 The switches are exhaustive, so a new case makes the compiler list every place
 that has to decide what it means. Adding one means adding a case and its

@@ -247,8 +247,8 @@ struct DocumentModelTests {
         await #expect(throws: QuantizationError.self) { try await model.finalPNGData() }
     }
 
-    /// Rings in four greys, 2000 pixels square: 63 ms to encode at level 9, so
-    /// there is time to overtake a save, and 68 KB when done.
+    /// Rings in four greys, 2000 pixels square: 110 ms to encode at maximum
+    /// effort, so there is time to overtake a save, and 62 KB when done.
     private func makeRingsImage() throws -> CGImage {
         let side = 2000
         let rgba: [UInt8] = (0..<(side * side)).flatMap { i -> [UInt8] in

@@ -28,10 +28,12 @@ The cost is in a few places, and they are written for the machine:
   replaces the preview, and only the result is saved, copied or dragged out.
 - **Encoding.** On the same image the encoder was the slowest phase, 990 ms,
   until `packScanlines` stopped appending byte by byte (410 ms to 2 ms). It is
-  now bound by deflate, which runs in 128 KB blocks across the cores: level 5
-  for previews (399 ms to 56 ms) and level 9 for saves (3,960 ms to 510 ms, and
-  about 2 % smaller). The level-9 encode runs off the main actor, 400 ms after
-  the result settles, and a save asks for it directly through `finalPNGData()`.
+  now bound by deflate, which runs in 512 KB pieces across the cores. It was the
+  system's libz; libdeflate takes 23 ms for a result as it arrives where libz
+  took 49, and makes saved files 1 to 9 % smaller. That costs saves time: 224 ms
+  on a 12 MP photo rather than 161, and 670 ms on a 12 MP gradient, the slowest
+  found, rather than 14. So it runs off the main actor, 400 ms after the result
+  settles, and a save asks for it directly through `finalPNGData()`.
 - **The canvas.** Layer-hosting, with the background as a layer, so panning
   moves layers rather than redrawing. A preview is an `IOSurface` the layer
   shows as it is; converting an 8 MP `CGImage`'s colours held the main thread

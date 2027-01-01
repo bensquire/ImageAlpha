@@ -1,7 +1,7 @@
 ---
 title: Small, Because the System Does the Rest
 impact: MEDIUM
-impactDescription: The app is 1.3 MB with libimagequant linked in; growth is a signal the wrong path was taken
+impactDescription: The app is 1.2 MB with libimagequant linked in; growth is a signal the wrong path was taken
 tags: [native, macos, bundle, dependencies, size]
 paths: ["ImageAlpha.xcodeproj/**", "*.xcconfig", "Makefile", "textures/**", "pngquant"]
 ---
@@ -10,12 +10,13 @@ paths: ["ImageAlpha.xcodeproj/**", "*.xcconfig", "Makefile", "textures/**", "png
 
 **Impact: MEDIUM**
 
-The Release `ImageAlpha.app` is about 1.3 MB (1 January 2027, `make
-release`): a 986 KB arm64 executable with libimagequant linked in statically,
-276 KB of textures, a 76 KB icon, and no `Frameworks` folder. There are no
-Swift package dependencies; zlib, vImage, ImageIO and
-Metal are the system's. `release.xcconfig` builds for size (`-Osize`, dead-code stripping,
-stripped symbols), and `make pngquant` builds libimagequant with thin LTO and
+The Release `ImageAlpha.app` is about 1.2 MB (1 January 2027, `make
+release`): an 889 KB arm64 executable with libimagequant and libdeflate's
+compressor linked in statically, 276 KB of textures, a 76 KB icon, and no
+`Frameworks` folder. There are no Swift package dependencies; vImage, ImageIO
+and Metal are the system's. `release.xcconfig` builds for size (`-Osize`,
+dead-code stripping, stripped symbols, and no coverage counters, which Xcode
+otherwise adds to every build: 130 KB of them), and `make pngquant` builds libimagequant with thin LTO and
 one codegen unit.
 
 That size is a consequence of using the system's features and a check on
@@ -33,7 +34,7 @@ Growth needs a reason, stated in the commit with the before and after.
 **Incorrect:**
 
 ```
-Add the libpng package to write indexed PNGs   # IndexedPNGEncoder does it in about 270 lines on system zlib
+Add the libpng package to write indexed PNGs   # IndexedPNGEncoder does it in about 250 lines
 ```
 
 **Correct:**

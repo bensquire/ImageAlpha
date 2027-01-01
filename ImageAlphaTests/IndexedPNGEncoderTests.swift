@@ -162,41 +162,53 @@ struct IndexedPNGEncoderTests {
         png.range(of: Data(type.utf8)) != nil
     }
 
-    // MARK: - Compression in blocks
+    // MARK: - Compression in pieces
 
-    /// Rows are 255 pixels and a filter byte, so 512 of them fill a 128 KB block
-    /// exactly: one block, one with a row over, and two.
-    @Test(arguments: [512, 513, 1024], [IndexedPNGEncoder.CompressionEffort.fast, .maximum])
-    func blocksJoinIntoOneStream(height: Int, effort: IndexedPNGEncoder.CompressionEffort) throws {
-        // Arrange
+    /// Noise can't be compressed and is stored as it is, which ends a piece by
+    /// another route than compressed data does. With hundreds of pieces, they end
+    /// at every bit of a byte. libz reads strictly: it wants one stream with the
+    /// right checksum and nothing missing.
+    @Test(
+        arguments: [1, 999, 1_000, 1_001, 300_000],
+        [IndexedPNGEncoder.CompressionEffort.fast, .maximum])
+    func piecesJoinIntoOneStream(count: Int, effort: IndexedPNGEncoder.CompressionEffort) throws {
+        // Arrange: 10 KB of noise, then 10 KB of a pattern, and so on
+        var noise = SeededNoise()
+        let source = (0..<count).map { (i: Int) -> UInt8 in
+            let random = UInt8(noise.next() & 0xFF)
+            return i / 10_000 % 2 == 0 ? random : UInt8(i * i % 7)
+        }
+
+        // Act
+        let compressed = try #require(
+            IndexedPNGEncoder.zlibCompress(source, effort: effort, pieceSize: 1_000))
+
+        // Assert
+        var length = uLongf(count)
+        var inflated = [UInt8](repeating: 0, count: count)
+        let status = uncompress(&inflated, &length, [UInt8](compressed), uLong(compressed.count))
+        #expect(status == Z_OK, "libz says \(status)")
+        #expect(Int(length) == count)
+        #expect(inflated == source)
+    }
+
+    @Test func anImageOfSeveralPiecesDecodes() throws {
+        // Arrange: with its filter byte a row is 256 bytes, so 2,049 rows are one
+        // over the 512 KB of a piece
+        let width = 255
+        let height = 2_049
         let palette = (0..<256).map { Entry(red: UInt8($0), green: UInt8(255 - $0), blue: 7, alpha: 255) }
-        let pixels = (0..<(255 * height)).map { (i: Int) -> UInt8 in
-            let row = i / 255
-            return UInt8(truncatingIfNeeded: i * 7 + row * 31)
+        let pixels = (0..<(width * height)).map { (i: Int) -> UInt8 in
+            UInt8(truncatingIfNeeded: i * 7 + i / width * 31)
         }
 
         // Act
         let png = try #require(
-            IndexedPNGEncoder.encode(
-                width: 255, height: height, palette: palette, pixels: pixels, effort: effort))
+            IndexedPNGEncoder.encode(width: width, height: height, palette: palette, pixels: pixels))
 
         // Assert
         let decoded = try decodeRGBA(png)
         #expect(stride(from: 0, to: decoded.rgba.count, by: 4).map { decoded.rgba[$0] } == pixels)
-    }
-
-    @Test func blocksReachBackAcrossTheirSeams() throws {
-        // Arrange: 20 KB of noise, over and over. A block that couldn't see the
-        // one before would have to spell the noise out again.
-        var noise = SeededNoise()
-        let stretch = (0..<20_000).map { _ in UInt8(noise.next() & 0xFF) }
-        let source = [[UInt8]](repeating: stretch, count: 40).flatMap { $0 }
-
-        // Act
-        let compressed = try #require(IndexedPNGEncoder.zlibCompress(source, effort: .maximum))
-
-        // Assert: seven blocks, each starting over, would come to 140 KB
-        #expect(compressed.count < 40_000, "\(compressed.count) bytes")
     }
 
     // MARK: - Size on the page

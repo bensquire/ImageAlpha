@@ -36,8 +36,8 @@ there may be some edge cases but overall it's better.
 **Correct:**
 
 ```
-Saved files are smaller now: the save path re-encodes with libz at level 9,
-2–7 % smaller than the preview's encode on large images. The status line
+Saved files are smaller now: the save path re-encodes at libdeflate's level 12,
+8 % smaller than the first encode on large photos. The status line
 shows the smaller size once that encode finishes, which starts 400 ms after
 you stop moving a slider. Nothing is committed.
 ```

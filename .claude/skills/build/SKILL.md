@@ -71,7 +71,7 @@ make release
 
 Builds the Release configuration (`release.xcconfig`: `-Osize`, dead-code
 stripping, stripped symbols), ad-hoc signed when `DEVELOPMENT_TEAM` is unset.
-This is what CI builds. The app is about 1.3 MB: a 953 KB executable with
+This is what CI builds. The app is about 1.2 MB: an 889 KB executable with
 libimagequant linked in, 276 KB of textures and a 76 KB icon, and no
 `Frameworks` folder.
 

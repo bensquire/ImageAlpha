@@ -309,7 +309,7 @@ class DocumentModel {
         guard let index = recentResults.firstIndex(where: { $0.maximumEncode == encode }) else { return }
         recentResults[index].maximumEncode = nil
         recentResults[index].result.bitmap = nil
-        // Level 9 should never lose, but keep the smaller file if it does.
+        // Maximum effort should never lose, but keep the smaller file if it does.
         guard let data, data.count < recentResults[index].result.pngData.count else { return }
         recentResults[index].result.pngData = data
         // The parameters may have moved on while encoding.
