@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.3.0
+
+- Moving a slider shows a rough preview straight away, and the real result
+  replaces it when it's ready. Only the real one is saved, copied or dragged
+  out, and the status bar gives no size until it's in
+- Results come in less than half the time. On a 12-megapixel photo the first
+  takes about 0.2 seconds instead of 0.46, and each one after that 0.16.
+  Dithered at the best quality setting, it's 0.4 seconds instead of 1.4. The
+  results themselves are the same as before
+- Saved files are 1 to 9% smaller. Compressing one can take longer, up to 0.7
+  seconds on the slowest image tried, but that's done in the background once
+  you stop changing settings
+- The app stays responsive as a large image's result appears. A 12-megapixel
+  one holds it up for 8 milliseconds instead of 42
+
 ## v0.2.0
 
 - Faster on large images. On a 12-megapixel image a new preview takes about
