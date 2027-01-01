@@ -1,8 +1,6 @@
 use core::mem::{self, MaybeUninit};
 use core::slice;
 
-#[cfg(all(not(feature = "std"), feature = "no_std"))]
-use std::{boxed::Box, vec::Vec};
 
 #[cfg(feature = "_internal_c_ffi")]
 use core::ffi::c_void;
@@ -118,6 +116,7 @@ pub(crate) struct RowBitmap<'a, T> {
     width: usize,
 }
 unsafe impl<T: Send + Sync> Send for RowBitmap<'_, T> {}
+unsafe impl<T: Send + Sync> Sync for RowBitmap<'_, T> {}
 
 pub(crate) struct RowBitmapMut<'a, T> {
     rows: MutCow<'a, [PointerMut<T>]>,
@@ -137,11 +136,8 @@ impl<T> RowBitmapMut<'_, MaybeUninit<T>> {
 }
 
 impl<T> RowBitmap<'_, T> {
-    pub fn rows(&self) -> impl Iterator<Item = &[T]> {
-        let width = self.width;
-        self.rows.iter().map(move |row| {
-            unsafe { slice::from_raw_parts(row.0, width) }
-        })
+    pub fn row(&self, y: usize) -> &[T] {
+        unsafe { slice::from_raw_parts(self.rows[y].0, self.width) }
     }
 }
 

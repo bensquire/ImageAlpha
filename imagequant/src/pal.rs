@@ -4,8 +4,6 @@ use core::iter;
 use core::ops::{Deref, DerefMut};
 use rgb::prelude::*;
 
-#[cfg(all(not(feature = "std"), feature = "no_std"))]
-use crate::no_std_compat::*;
 
 /// 8-bit RGBA in sRGB. This is the only color format *publicly* used by the library.
 pub type RGBA = rgb::Rgba<u8>;
@@ -14,28 +12,24 @@ pub type RGBA = rgb::Rgba<u8>;
 pub type ARGBF = rgb::Argb<f32>;
 
 const INTERNAL_GAMMA: f64 = 0.57;
-const LIQ_WEIGHT_A: f32 = 0.625;
-const LIQ_WEIGHT_R: f32 = 0.5;
-const LIQ_WEIGHT_G: f32 = 1.;
-const LIQ_WEIGHT_B: f32 = 0.45;
+pub(crate) const LIQ_WEIGHT_A: f32 = 0.625;
+pub(crate) const LIQ_WEIGHT_R: f32 = 0.5;
+pub(crate) const LIQ_WEIGHT_G: f32 = 1.;
+pub(crate) const LIQ_WEIGHT_B: f32 = 0.45;
 
 /// This is a fudge factor - reminder that colors are not in 0..1 range any more
 const LIQ_WEIGHT_MSE: f64 = 0.45;
 
 /// 4xf32 color using internal gamma.
 ///
-/// ARGB layout is important for x86 SIMD.
-/// I've created the newtype wrapper to try a 16-byte alignment, but it didn't improve perf :(
-#[cfg_attr(
-    any(target_arch = "x86_64", all(target_feature = "neon", target_arch = "aarch64"), all(target_arch = "wasm32", target_feature = "simd128")),
-    repr(C, align(16))
-)]
+/// The order and alignment are for SIMD.
+#[repr(C, align(16))]
 #[derive(Debug, Copy, Clone, Default, PartialEq)]
 #[allow(non_camel_case_types)]
 pub struct f_pixel(pub ARGBF);
 
 impl f_pixel {
-    #[cfg(not(any(target_arch = "x86_64", all(target_feature = "neon", target_arch = "aarch64"), all(target_arch = "wasm32", target_feature = "simd128"))))]
+    #[cfg(not(target_arch = "aarch64"))]
     #[inline(always)]
     pub fn diff(&self, other: &f_pixel) -> f32 {
         let alphas = other.0.a - self.0.a;
@@ -51,32 +45,7 @@ impl f_pixel {
         (black.b * black.b).max(white.b * white.b)
     }
 
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    #[inline(always)]
-    pub fn diff(&self, other: &f_pixel) -> f32 {
-        use core::arch::wasm32::*;
-
-        let px = f32x4(self.0.a, self.0.r, self.0.g, self.0.b);
-        let py = f32x4(other.0.a, other.0.r, other.0.g, other.0.b);
-
-        // y.a - x.a, then broadcast lane 0 to all four
-        let alpha_diff = f32x4_sub(py, px);
-        let alphas = f32x4_splat(f32x4_extract_lane::<0>(alpha_diff));
-
-        let mut onblack = f32x4_sub(px, py); // x - y
-        let mut onwhite = f32x4_add(onblack, alphas); // x - y + (y.a - x.a)
-
-        onblack = f32x4_mul(onblack, onblack);
-        onwhite = f32x4_mul(onwhite, onwhite);
-        let max = f32x4_max(onwhite, onblack);
-
-        // add rgb (lanes 1,2,3), not a (lane 0)
-        f32x4_extract_lane::<1>(max)
-            + f32x4_extract_lane::<2>(max)
-            + f32x4_extract_lane::<3>(max)
-    }
-
-    #[cfg(all(target_feature = "neon", target_arch = "aarch64"))]
+    #[cfg(target_arch = "aarch64")]
     #[inline(always)]
     pub fn diff(&self, other: &Self) -> f32 {
         unsafe {
@@ -106,36 +75,6 @@ impl f_pixel {
             // add rgb, not a
 
             max_r[1] + max_gb[1]
-        }
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    #[inline(always)]
-    pub fn diff(&self, other: &f_pixel) -> f32 {
-        unsafe {
-            use core::arch::x86_64::*;
-
-            let px = _mm_loadu_ps(self as *const f_pixel as *const f32);
-            let py = _mm_loadu_ps(other as *const f_pixel as *const f32);
-
-            // y.a - x.a
-            let mut alphas = _mm_sub_ss(py, px);
-            alphas = _mm_shuffle_ps(alphas, alphas, 0); // copy first to all four
-
-            let mut onblack = _mm_sub_ps(px, py); // x - y
-            let mut onwhite = _mm_add_ps(onblack, alphas); // x - y + (y.a - x.a)
-
-            onblack = _mm_mul_ps(onblack, onblack);
-            onwhite = _mm_mul_ps(onwhite, onwhite);
-            let max = _mm_max_ps(onwhite, onblack);
-
-            // the compiler is better at horizontal add than I am
-            let mut tmp = [0.; 4];
-            _mm_storeu_ps(tmp.as_mut_ptr(), max);
-
-            // add rgb, not a
-            let res = tmp[1] + tmp[2] + tmp[3];
-            res
         }
     }
 
@@ -237,18 +176,13 @@ impl PalPop {
     }
 }
 
-#[cfg(feature = "large_palettes")]
-pub type PalIndex = u16;
-
-#[cfg(not(feature = "large_palettes"))]
 pub type PalIndex = u8;
 
 /// This could be increased to support > 256 colors in remapping too
 pub type PalIndexRemap = u8;
 pub type PalLen = u16;
 
-/// Palettes are stored on the stack, and really large ones will cause stack overflows
-pub(crate) const MAX_COLORS: usize = if PalIndex::MAX == 255 { 256 } else { 2048 };
+pub(crate) const MAX_COLORS: usize = PalIndex::MAX as usize + 1;
 
 /// A palette of premultiplied ARGB 4xf32 colors in internal gamma
 #[derive(Clone)]
@@ -509,13 +443,3 @@ fn pal_test() {
     }
 }
 
-#[test]
-#[cfg(feature = "large_palettes")]
-fn largepal() {
-    let gamma = gamma_lut(0.5);
-    let mut p = PalF::new();
-    for i in 0..1000 {
-        let rgba = RGBA::new(i as u8, (i/2) as u8, (i/4) as u8, 255);
-        p.push(f_pixel::from_rgba(&gamma, rgba), PalPop::new(1.));
-    }
-}

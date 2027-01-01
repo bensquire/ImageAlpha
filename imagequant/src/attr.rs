@@ -1,17 +1,21 @@
 use crate::error::Error;
-use crate::hist::Histogram;
 use crate::image::Image;
 use crate::pal::{PalLen, MAX_COLORS, RGBA};
 use crate::quant::{mse_to_quality, quality_to_mse, QuantizationResult};
 use crate::remap::DitherMapMode;
 use std::sync::Arc;
 
-#[cfg(all(not(feature = "std"), feature = "no_std"))]
-use crate::no_std_compat::*;
+
+/// The settings that make a difference to which colors an image is found to have, and how many of each
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub(crate) struct CountingOptions {
+    posterize_bits: u8,
+    max_histogram_entries: u32,
+    use_contrast_maps: bool,
+}
 
 /// Starting point and settings for the quantization process
 #[derive(Clone)]
-#[cfg_attr(all(feature = "std", feature = "no_std"), deprecated(note = "Cargo features configuration issue: both std and no_std features are enabled in imagequant\nYou must disable default features to use no_std."))]
 pub struct Attributes {
     pub(crate) max_colors: PalLen,
     target_mse: f64,
@@ -24,7 +28,7 @@ pub struct Attributes {
     min_posterization_input: u8,
     pub(crate) last_index_transparent: bool,
     pub(crate) use_contrast_maps: bool,
-    pub(crate) single_threaded_dithering: bool,
+    pub(crate) seamless_dithering: bool,
     pub(crate) use_dither_map: DitherMapMode,
     speed: u8,
     pub(crate) progress_stage1: u8,
@@ -56,7 +60,7 @@ impl Attributes {
             feedback_loop_trials: 0,
             use_contrast_maps: false,
             use_dither_map: DitherMapMode::None,
-            single_threaded_dithering: false,
+            seamless_dithering: false,
             speed: 0,
             progress_stage1: 0,
             progress_stage2: 0,
@@ -82,9 +86,20 @@ impl Attributes {
 
     /// Generate palette for the image
     pub fn quantize(&self, image: &mut Image<'_>) -> Result<QuantizationResult, Error> {
-        let mut hist = Histogram::new(self);
-        hist.add_image(self, image)?;
-        hist.quantize_internal(self, false)
+        // from another palette
+        image.dither_map = None;
+        let mut hist = image.take_counted(self)?;
+        let result = hist.quantize_internal(self, false);
+        image.keep_counted(self, hist);
+        result
+    }
+
+    pub(crate) fn counting_options(&self) -> CountingOptions {
+        CountingOptions {
+            posterize_bits: self.posterize_bits(),
+            max_histogram_entries: self.max_histogram_entries,
+            use_contrast_maps: self.use_contrast_maps,
+        }
     }
 
     /// It's better to use `set_quality()`
@@ -140,7 +155,7 @@ impl Attributes {
             self.use_dither_map = DitherMapMode::Always;
         }
         self.use_contrast_maps = (value <= 7) || self.use_dither_map != DitherMapMode::None;
-        self.single_threaded_dithering = value == 1;
+        self.seamless_dithering = value == 1;
         self.speed = value as u8;
         self.progress_stage1 = if self.use_contrast_maps { 20 } else { 8 };
         if self.feedback_loop_trials < 2 {

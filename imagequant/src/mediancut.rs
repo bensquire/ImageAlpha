@@ -1,12 +1,14 @@
 use crate::hist::{HistItem, HistogramInternal};
 use crate::pal::{f_pixel, PalF, PalLen, PalPop, ARGBF};
 use crate::quant::quality_to_mse;
-use crate::{Error, OrdFloat, PushInCapacity};
+use crate::{Error, OrdFloat};
 use core::cmp::Reverse;
+use rayon::prelude::*;
 use rgb::prelude::*;
 
-#[cfg(all(not(feature = "std"), feature = "no_std"))]
-use crate::no_std_compat::*;
+
+/// Enough colors to be worth handing to another core
+const COLORS_PER_TASK: usize = 4096;
 
 struct MedianCutter<'hist> {
     boxes: Vec<MBox<'hist>>,
@@ -17,6 +19,13 @@ struct MedianCutter<'hist> {
 struct MBox<'hist> {
     /// Histogram entries that fell into this bucket
     pub colors: &'hist mut [HistItem],
+    pub stats: BoxStats,
+    /// The box's split, when it has been made before being asked for
+    split: Option<Box<Split>>,
+}
+
+#[derive(Clone)]
+struct BoxStats {
     /// Center color selected to represent the colors
     pub avg_color: f_pixel,
     /// Difference from the average color, per channel, weighed using `adjusted_weight`
@@ -27,36 +36,21 @@ struct MBox<'hist> {
     pub max_error: f32,
 }
 
-impl<'hist> MBox<'hist> {
-    pub fn new(hist: &'hist mut [HistItem]) -> Self {
-        let weight_sum = hist.iter().map(|item| {
-            debug_assert!(item.adjusted_weight.is_finite());
-            debug_assert!(item.adjusted_weight > 0.);
-            f64::from(item.adjusted_weight)
-        }).sum();
-        Self::new_inner(hist, weight_sum, weighed_average_color(hist))
-    }
+/// Made while the two halves were still one box
+struct Split {
+    /// Where the right half begins
+    right_start: usize,
+    halves: [BoxStats; 2],
+    /// Splitting puts the box's colors in another order. This is the one they had, for when the
+    /// split isn't wanted after all: the order makes a difference to the sums done later.
+    colors_before: Box<[HistItem]>,
+}
 
-    fn from_split(hist: &'hist mut [HistItem], adjusted_weight_sum: f64) -> Self {
+impl BoxStats {
+    fn new(hist: &[HistItem]) -> Self {
         debug_assert!(!hist.is_empty());
-        let avg_color = weighed_average_color(hist);
-        Self::new_inner(hist, adjusted_weight_sum, avg_color)
-    }
-
-    fn new_inner(hist: &'hist mut [HistItem], adjusted_weight_sum: f64, avg_color: f_pixel) -> Self {
-        let (variance, max_error) = Self::box_stats(hist, avg_color);
+        let (avg_color, adjusted_weight_sum) = weighed_average_color(hist);
         debug_assert!(adjusted_weight_sum.is_finite());
-        Self {
-            variance,
-            max_error,
-            avg_color,
-            colors: hist,
-            adjusted_weight_sum,
-            total_error: None,
-        }
-    }
-
-    fn box_stats(hist: &[HistItem], avg_color: f_pixel) -> (ARGBF, f32) {
         let mut variance = ARGBF::default();
         let mut max_error = 0.;
         for item in hist {
@@ -66,13 +60,29 @@ impl<'hist> MBox<'hist> {
                 max_error = diff;
             }
         }
-        (variance, max_error)
+        Self { avg_color, variance, adjusted_weight_sum, total_error: None, max_error }
+    }
+
+    /// How much the box needs splitting
+    fn score(&self, max_mse: f64) -> f64 {
+        let sum = self.adjusted_weight_sum * self.variance.iter().map(|f| f as f64).sum::<f64>();
+        if f64::from(self.max_error) > max_mse {
+            sum * f64::from(self.max_error) / max_mse
+        } else {
+            sum
+        }
+    }
+}
+
+impl<'hist> MBox<'hist> {
+    pub fn new(hist: &'hist mut [HistItem]) -> Self {
+        Self { stats: BoxStats::new(hist), colors: hist, split: None }
     }
 
     pub fn compute_total_error(&mut self) -> f64 {
-        let avg = self.avg_color;
+        let avg = self.stats.avg_color;
         let e = self.colors.iter().map(move |a| f64::from(avg.diff(&a.color)) * f64::from(a.perceptual_weight)).sum::<f64>();
-        self.total_error = Some(e);
+        self.stats.total_error = Some(e);
         e
     }
 
@@ -83,7 +93,7 @@ impl<'hist> MBox<'hist> {
         }
 
         // Sort dimensions by their variance, and then sort colors first by dimension with the highest variance
-        let vars: [f32; 4] = rgb::bytemuck::cast(self.variance);
+        let vars: [f32; 4] = rgb::bytemuck::cast(self.stats.variance);
         let mut channels = [
             ChanVariance { chan: 0, variance: vars[0] },
             ChanVariance { chan: 1, variance: vars[1] },
@@ -118,19 +128,40 @@ impl<'hist> MBox<'hist> {
         .sum()
     }
 
-    #[inline]
-    pub fn split(mut self) -> [Self; 2] {
+    /// Splits the box in place, keeping what it takes to put it back.
+    fn split_ahead(&mut self) {
+        let colors_before = Box::from(&*self.colors);
         self.prepare_sort();
         let half_weight = self.prepare_color_weight_total() / 2.;
         // yeah, there's some off-by-one error in there
-        let break_at = hist_item_sort_half(self.colors, half_weight).max(1);
+        let right_start = hist_item_sort_half(self.colors, half_weight).max(1);
 
-        let (left, right) = self.colors.split_at_mut(break_at);
-        let left_sum = left.iter().map(|a| f64::from(a.adjusted_weight)).sum();
-        let right_sum = self.adjusted_weight_sum - left_sum;
+        let (left, right) = self.colors.split_at(right_start);
+        let (left, mut right) = if self.colors.len() > COLORS_PER_TASK {
+            rayon::join(|| BoxStats::new(left), || BoxStats::new(right))
+        } else {
+            (BoxStats::new(left), BoxStats::new(right))
+        };
+        right.adjusted_weight_sum = self.stats.adjusted_weight_sum - left.adjusted_weight_sum;
+        self.split = Some(Box::new(Split { right_start, halves: [left, right], colors_before }));
+    }
 
-        [MBox::from_split(left, left_sum),
-         MBox::from_split(right, right_sum)]
+    fn undo_split(&mut self) {
+        if let Some(split) = self.split.take() {
+            self.colors.clone_from_slice(&split.colors_before);
+        }
+    }
+
+    fn into_halves(mut self) -> [Self; 2] {
+        if self.split.is_none() {
+            self.split_ahead();
+        }
+        let Split { right_start, halves: [left_stats, right_stats], .. } = *self.split.take().unwrap();
+        let (left, right) = self.colors.split_at_mut(right_start);
+        [
+            MBox { colors: left, stats: left_stats, split: None },
+            MBox { colors: right, stats: right_stats, split: None },
+        ]
     }
 }
 
@@ -213,11 +244,11 @@ fn hist_item_sort_half(mut base: &mut [HistItem], mut weight_half_sum: f64) -> u
 impl<'hist> MedianCutter<'hist> {
     fn total_box_error_below_target(&mut self, mut target_mse: f64) -> bool {
         target_mse *= self.hist_total_perceptual_weight;
-        let mut total_error = self.boxes.iter().filter_map(|mb| mb.total_error).sum::<f64>();
+        let mut total_error = self.boxes.iter().filter_map(|mb| mb.stats.total_error).sum::<f64>();
         if total_error > target_mse {
             return false;
         }
-        for mb in self.boxes.iter_mut().filter(|mb| mb.total_error.is_none()) {
+        for mb in self.boxes.iter_mut().filter(|mb| mb.stats.total_error.is_none()) {
             total_error += mb.compute_total_error();
             if total_error > target_mse {
                 return false;
@@ -233,8 +264,7 @@ impl<'hist> MedianCutter<'hist> {
         debug_assert!(hist.clusters.last().unwrap().end as usize == hist.items.len());
 
         let mut hist_items = &mut hist.items[..];
-        let mut boxes = Vec::new();
-        boxes.try_reserve(target_colors as usize)?;
+        let mut clusters = Vec::new();
 
         let used_boxes = hist.clusters.iter().filter(|b| b.begin != b.end).count();
         if used_boxes <= target_colors as usize / 3 {
@@ -247,11 +277,12 @@ impl<'hist> MedianCutter<'hist> {
                 prev_end = end;
                 let (this_box, rest) = hist_items.split_at_mut(end - begin);
                 hist_items = rest;
-                boxes.push_in_cap(MBox::new(this_box));
+                clusters.push(this_box);
             }
         } else {
-            boxes.push_in_cap(MBox::new(hist_items));
+            clusters.push(hist_items);
         }
+        let boxes = clusters.into_par_iter().with_max_len(1).map(MBox::new).collect();
 
         Ok(Self {
             boxes,
@@ -261,18 +292,22 @@ impl<'hist> MedianCutter<'hist> {
     }
 
     fn into_palette(mut self) -> PalF {
-        let mut palette = PalF::new();
-
-        for (mbox, pal_index) in self.boxes.iter_mut().zip(0..) {
-            mbox.colors.iter_mut().for_each(move |a| a.set_likely_palette_index(pal_index));
+        let entries = self.boxes.par_iter_mut().enumerate().map(|(pal_index, mbox)| {
+            mbox.undo_split();
+            mbox.colors.iter_mut().for_each(move |a| a.set_likely_palette_index(pal_index as _));
 
             // store total color popularity (perceptual_weight is approximation of it)
             let pop = mbox.colors.iter().map(|a| f64::from(a.perceptual_weight)).sum::<f64>();
-            let mut representative_color = mbox.avg_color;
+            let mut representative_color = mbox.stats.avg_color;
             if mbox.colors.len() > 2 {
                 representative_color = mbox.colors.iter().min_by_key(|a| OrdFloat::new(representative_color.diff(&a.color))).map(|a| a.color).unwrap_or_default();
             }
-            palette.push(representative_color, PalPop::new(pop as f32));
+            (representative_color, PalPop::new(pop as f32))
+        }).collect::<Vec<_>>();
+
+        let mut palette = PalF::new();
+        for (color, pop) in entries {
+            palette.push(color, pop);
         }
         palette
     }
@@ -285,11 +320,14 @@ impl<'hist> MedianCutter<'hist> {
             // later raises the limit to allow large smooth areas/gradients get colors.
             let fraction_done = self.boxes.len() as f64 / f64::from(self.target_colors);
             let current_max_mse = (fraction_done * 16.).mul_add(max_mse, max_mse);
-            let Some(bi) = self.take_best_splittable_box(current_max_mse) else {
+            let Some(best) = self.best_splittable_box(current_max_mse) else {
                 break
             };
-
-            self.boxes.extend(bi.split());
+            if self.boxes[best].split.is_none() {
+                self.split_likely_boxes(current_max_mse);
+            }
+            let halves = self.boxes.swap_remove(best).into_halves();
+            self.boxes.extend(halves);
 
             if self.total_box_error_below_target(target_mse) {
                 break;
@@ -299,18 +337,27 @@ impl<'hist> MedianCutter<'hist> {
         self.into_palette()
     }
 
-    fn take_best_splittable_box(&mut self, max_mse: f64) -> Option<MBox<'hist>> {
+    fn best_splittable_box(&self, max_mse: f64) -> Option<usize> {
         self.boxes.iter().enumerate()
             .filter(|(_, mbox)| mbox.colors.len() > 1)
-            .map(move |(i, mbox)| {
-                let mut thissum = mbox.adjusted_weight_sum * mbox.variance.iter().map(|f| f as f64).sum::<f64>();
-                if f64::from(mbox.max_error) > max_mse {
-                    thissum = thissum * f64::from(mbox.max_error) / max_mse;
-                }
-                (i, thissum)
-            })
-            .max_by_key(|&(_, thissum)| OrdFloat::new64(thissum))
-            .map(|(i, _)| self.boxes.swap_remove(i))
+            .max_by_key(|(_, mbox)| OrdFloat::new64(mbox.stats.score(max_mse)))
+            .map(|(i, _)| i)
+    }
+
+    /// Boxes are split one at a time, the one that needs it most first, and which that is isn't
+    /// known until the last one has been split. But most boxes get their turn, so this splits
+    /// all that might, a core to each. The boxes that turn out not to be needed are put back,
+    /// and the palette is the same as from splitting only the best each time.
+    fn split_likely_boxes(&mut self, max_mse: f64) {
+        let splits_left = self.target_colors as usize - self.boxes.len();
+        let mut likely: Vec<_> = self.boxes.iter_mut().filter(|mbox| mbox.colors.len() > 1)
+            .map(|mbox| (OrdFloat::new64(mbox.stats.score(max_mse)), mbox)).collect();
+        likely.sort_by_key(|&(score, _)| Reverse(score));
+        likely.truncate(splits_left);
+        likely.retain(|(_, mbox)| mbox.split.is_none());
+        // the longest first, so that none is left running alone at the end
+        likely.sort_by_key(|(_, mbox)| Reverse(mbox.colors.len()));
+        likely.into_par_iter().with_max_len(1).for_each(|(_, mbox)| mbox.split_ahead());
     }
 }
 
@@ -319,17 +366,55 @@ pub(crate) fn mediancut(hist: &mut HistogramInternal, target_colors: PalLen, tar
     Ok(MedianCutter::new(hist, target_colors)?.cut(target_mse, max_mse_per_color))
 }
 
-fn weighed_average_color(hist: &[HistItem]) -> f_pixel {
-    debug_assert!(!hist.is_empty());
+/// The average, and the sum of the weights
+fn weighed_average_color(hist: &[HistItem]) -> (f_pixel, f64) {
     let mut t = f_pixel::default();
     let mut sum = 0.;
+    let mut precise_sum = 0.;
     for c in hist {
+        debug_assert!(c.adjusted_weight.is_finite() && c.adjusted_weight > 0.);
         sum += c.adjusted_weight;
+        precise_sum += f64::from(c.adjusted_weight);
         t.0 += c.color.0 * c.adjusted_weight;
     }
-    debug_assert!(sum.is_finite());
     if sum != 0. {
         t.0 /= sum;
     }
-    t
+    (t, precise_sum)
+}
+
+#[test]
+fn splitting_ahead_makes_the_same_palette_as_one_at_a_time() {
+    use crate::{Attributes, Histogram, HistogramEntry, RGBA};
+    let mut attributes = Attributes::new();
+    attributes.set_speed(1).unwrap();
+    let mut histogram = Histogram::new(&attributes);
+    let entries: Vec<_> = (0..20_000u32).map(|i| {
+        let [r, g, b, count] = i.wrapping_mul(0x9E37_79B9).rotate_left(11).wrapping_mul(0x85EB_CA6B).to_le_bytes();
+        // mostly dark with a few far out, so that one half of a box can need splitting more than other boxes do
+        let skewed = |c: u8| (f32::from(c) / 255.).powi(5).mul_add(200., f32::from(c) / 5.) as u8;
+        HistogramEntry { color: RGBA::new(skewed(r), skewed(g), skewed(b), 255), count: u32::from(count) + 1 }
+    }).collect();
+    histogram.add_colors(&entries, 0.).unwrap();
+    let histogram = histogram.finalize_builder(0.45455).unwrap();
+
+    for target_colors in [2, 3, 10, 100, 256] {
+        let (mut ahead, mut one_at_a_time) = (histogram.clone(), histogram.clone());
+        let max_mse = quality_to_mse(20);
+        let mut cutter = MedianCutter::new(&mut one_at_a_time, target_colors).unwrap();
+        while cutter.boxes.len() < target_colors as usize {
+            let fraction_done = cutter.boxes.len() as f64 / f64::from(target_colors);
+            let best = cutter.best_splittable_box((fraction_done * 16.).mul_add(max_mse, max_mse)).unwrap();
+            let halves = cutter.boxes.swap_remove(best).into_halves();
+            cutter.boxes.extend(halves);
+        }
+        let expected = cutter.into_palette();
+
+        let palette = mediancut(&mut ahead, target_colors, 0., 0.).unwrap();
+
+        assert_eq!(palette.as_slice(), expected.as_slice(), "{target_colors} colors");
+        // later steps add the colors up in this order
+        let order = |histogram: &HistogramInternal| histogram.items.iter().map(|item| item.color).collect::<Vec<_>>();
+        assert_eq!(order(&ahead), order(&one_at_a_time), "{target_colors} colors");
+    }
 }

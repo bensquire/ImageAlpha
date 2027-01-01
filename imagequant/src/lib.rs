@@ -3,8 +3,6 @@
 //! Converts RGBA images to 8-bit with alpha channel.
 //!
 //! See `examples/` directory for example code.
-#![cfg_attr(all(not(feature = "std"), feature = "no_std"), no_std)]
-
 #![doc(html_logo_url = "https://pngquant.org/pngquant-logo.png")]
 #![deny(missing_docs)]
 #![allow(clippy::bool_to_int_with_if)]
@@ -21,15 +19,11 @@
 #![allow(clippy::wildcard_imports)]
 #![deny(clippy::semicolon_if_nothing_returned)]
 
-#[cfg(all(not(feature = "std"), feature = "no_std"))]
-extern crate alloc as std;
-
-#[cfg(all(not(feature = "std"), feature = "no_std"))]
-use std::vec::Vec;
-
 mod attr;
 mod blur;
+mod dither;
 mod error;
+mod grid;
 mod hist;
 mod image;
 mod kmeans;
@@ -40,20 +34,6 @@ mod quant;
 mod remap;
 mod rows;
 mod seacow;
-
-#[cfg(not(feature = "threads"))]
-mod rayoff;
-
-#[cfg(feature = "threads")]
-mod rayoff {
-    pub(crate) fn num_cpus() -> usize { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) }
-    pub(crate) use rayon::in_place_scope as scope;
-    pub(crate) use rayon::prelude::{ParallelBridge, ParallelIterator, ParallelSliceMut};
-    pub(crate) use thread_local::ThreadLocal;
-}
-
-#[cfg_attr(feature = "threads", repr(align(128)))]
-pub(crate) struct CacheLineAlign<T>(pub T);
 
 /// Use imagequant-sys crate instead
 #[cfg(feature = "_internal_c_ffi")]
@@ -73,8 +53,6 @@ pub use quant::QuantizationResult;
 #[doc(hidden)]
 #[deprecated(note = "Please use the imagequant::Error type. This will be removed")]
 pub use error::Error as liq_error;
-
-const LIQ_HIGH_MEMORY_LIMIT: usize = 1 << 26;
 
 /// [Start here][Attributes]: creates new handle for library configuration
 ///
@@ -355,58 +333,5 @@ fn test_fixed_colors() {
 
     for c in 0..128 {
         assert!(pal[55..].iter().any(|&p| p == RGBA::new(c, c, c, 255)));
-    }
-}
-
-#[cfg(all(not(feature = "std"), feature = "no_std"))]
-pub(crate) mod no_std_compat {
-    pub use std::boxed::Box;
-    pub use std::vec::Vec;
-    pub use std::format;
-
-    extern "C" {
-        fn pow(_: f64, _: f64) -> f64;
-        fn powf(_: f32, _: f32) -> f32;
-        fn sqrt(_: f64) -> f64;
-        fn sqrtf(_: f32) -> f32;
-    }
-
-    pub(crate) trait NoMath: Sized {
-        fn mul_add(self, mul: Self, add: Self) -> Self;
-        fn powi(self, n: u32) -> Self;
-        fn powf(self, e: Self) -> Self;
-        fn sqrt(self) -> Self;
-    }
-
-    impl NoMath for f32 {
-        fn mul_add(self, mul: Self, add: Self) -> Self {
-            self * mul + add
-        }
-        fn powi(self, n: u32) -> Self {
-            assert_eq!(n, 2);
-            self * self
-        }
-        fn powf(self, e: Self) -> Self {
-            unsafe { powf(self, e) }
-        }
-        fn sqrt(self) -> Self {
-            unsafe { sqrtf(self) }
-        }
-    }
-
-    impl NoMath for f64 {
-        fn mul_add(self, mul: Self, add: Self) -> Self {
-            self * mul + add
-        }
-        fn powi(self, n: u32) -> Self {
-            assert_eq!(n, 2);
-            self * self
-        }
-        fn powf(self, e: Self) -> Self {
-            unsafe { pow(self, e) }
-        }
-        fn sqrt(self) -> Self {
-            unsafe { sqrt(self) }
-        }
     }
 }

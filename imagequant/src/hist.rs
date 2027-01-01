@@ -6,14 +6,11 @@ use crate::rows::{temp_buf, DynamicRows};
 use crate::Attributes;
 use core::{fmt, hash, mem};
 use core::hash::Hash;
+use core::ops::Range;
+use rayon::prelude::*;
 
-#[cfg(all(not(feature = "std"), feature = "no_std"))]
-use std::{format, boxed::Box, vec::Vec};
 
-#[cfg(all(not(feature = "std"), feature = "no_std"))]
-use hashbrown::{HashMap, HashSet};
 
-#[cfg(not(all(not(feature = "std"), feature = "no_std")))]
 use std::collections::{HashMap, HashSet};
 
 
@@ -32,6 +29,7 @@ pub struct HistogramEntry {
 /// Generate one shared palette for multiple images
 ///
 /// If you're converting one image at a time, see [`Attributes::new_image`] instead
+#[derive(Clone)]
 pub struct Histogram {
     gamma: Option<f64>,
     fixed_colors: FixedColorsSet,
@@ -214,11 +212,12 @@ impl Histogram {
             return;
         }
 
-        let px_int = if rgba.a != 0 {
-            self.posterize_mask() & unsafe { RGBAInt { rgba }.int }
-        } else { 0 };
+        self.add_key(color_key(rgba, self.posterize_mask()), rgba, boost);
+    }
 
-        self.hashmap.entry(px_int)
+    #[inline(always)]
+    fn add_key(&mut self, key: u32, rgba: RGBA, boost: u32) {
+        self.hashmap.entry(key)
             // it can overflow on images over 2^24 pixels large
             .and_modify(move |e| e.0 = e.0.saturating_add(boost))
             .or_insert((boost, rgba));
@@ -251,22 +250,20 @@ impl Histogram {
     }
 
     pub(crate) fn add_pixel_rows(&mut self, image: &DynamicRows<'_, '_>, importance_map: Option<&[u8]>, posterize_bits: u8) -> Result<(), Error> {
-        let width = image.width as usize;
         let height = image.height as usize;
-
         debug_assert!(importance_map.map_or(true, |m| m.len() == image.width() * image.height()));
 
-        let mut importance_map = importance_map.unwrap_or(&[]).chunks_exact(width).fuse();
-        let image_iter = image.rgba_rows_iter()?;
-
-        let mut temp_row = temp_buf(width)?;
-        for row in 0..height {
-            let pixels_row = &image_iter.row_rgba(&mut temp_row, row)[..width];
-            let importance_map = importance_map.next().map(move |m| &m[..width]).unwrap_or(&[]);
-            for (col, px) in pixels_row.iter().copied().enumerate() {
-                let boost = importance_map.get(col).copied().unwrap_or(255);
-                self.add_color(px, boost.into());
-            }
+        // Each thread lists the colors of a strip of the image in the order they appear.
+        // Added in the order of the strips, they go into the map in the order they would from
+        // one pass over the image, so the map doesn't depend on the number of strips.
+        let posterize_mask = self.posterize_mask();
+        let num_strips = rayon::current_num_threads().min(height.div_ceil(MIN_ROWS_TO_COUNT));
+        let strip_height = height.div_ceil(num_strips);
+        let strips = (0..num_strips).into_par_iter()
+            .map(|strip| count_colors(image, importance_map, strip * strip_height..((strip + 1) * strip_height).min(height), posterize_mask))
+            .collect::<Result<Vec<_>, Error>>()?;
+        for color in strips.into_iter().flatten() {
+            self.add_key(color.key, color.rgba, color.boost);
         }
         self.init_posterize_bits(posterize_bits);
 
@@ -353,6 +350,58 @@ impl Histogram {
     }
 }
 
+/// Strips smaller than this find mostly the same colors as each other
+const MIN_ROWS_TO_COUNT: usize = 64;
+
+struct CountedColor {
+    key: u32,
+    /// The first to be seen, when several colors have been posterized to this one
+    rgba: RGBA,
+    boost: u32,
+}
+
+/// Fully transparent pixels are all the same color
+#[inline(always)]
+fn color_key(rgba: RGBA, posterize_mask: u32) -> u32 {
+    if rgba.a != 0 {
+        posterize_mask & unsafe { RGBAInt { rgba }.int }
+    } else { 0 }
+}
+
+/// The colors in some rows of the image, in the order they appear
+fn count_colors(image: &DynamicRows<'_, '_>, importance_map: Option<&[u8]>, rows: Range<usize>, posterize_mask: u32) -> Result<Vec<CountedColor>, Error> {
+    let width = image.width as usize;
+    let mut colors: Vec<CountedColor> = Vec::new();
+    let mut positions: HashMap<u32, u32, U32Hasher> = HashMap::with_hasher(U32Hasher(0));
+    let mut temp_row = temp_buf(width)?;
+    // neighbouring pixels are often the same color
+    let (mut last_key, mut last_position) = (0, None);
+
+    for row in rows {
+        let pixels_row = &image.row_rgba(&mut temp_row, row)[..width];
+        let importance_row = importance_map.map(|m| &m[row * width..][..width]);
+        for (col, &rgba) in pixels_row.iter().enumerate() {
+            let boost = importance_row.map_or(255, |m| m[col]).into();
+            if boost == 0 {
+                continue;
+            }
+            let key = color_key(rgba, posterize_mask);
+            let position = match last_position {
+                Some(position) if key == last_key => position,
+                _ => *positions.entry(key).or_insert_with(|| {
+                    colors.push(CountedColor { key, rgba, boost: 0 });
+                    (colors.len() - 1) as u32
+                }) as usize,
+            };
+            (last_key, last_position) = (key, Some(position));
+            let color = &mut colors[position];
+            // it can overflow on images over 2^24 pixels large
+            color.boost = color.boost.saturating_add(boost);
+        }
+    }
+    Ok(colors)
+}
+
 #[derive(Copy, Clone)]
 struct TempHistItem {
     color: RGBA,
@@ -369,6 +418,7 @@ union RGBAInt {
 /// Clusters form initial boxes for quantization, to ensure extreme colors are better represented
 pub const LIQ_MAXCLUSTER: usize = 16;
 
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct HistogramInternal {
     pub items: Box<[HistItem]>,
     pub total_perceptual_weight: f64,
@@ -393,6 +443,7 @@ impl hash::BuildHasher for U32Hasher {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct U32Hasher(pub u32);
 impl hash::Hasher for U32Hasher {
     // magic constant from fxhash. For a single 32-bit key that's all it needs!
@@ -416,7 +467,7 @@ impl hash::Hasher for U32Hasher {
 }
 
 /// ignores the index
-#[derive(PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub(crate) struct HashColor {
     pub rgba: RGBA,
     pub index: PalIndex,

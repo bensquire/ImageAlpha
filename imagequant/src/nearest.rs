@@ -1,12 +1,16 @@
+use crate::grid::Grid;
 use crate::pal::{f_pixel, PalF, PalIndex, MAX_COLORS};
 use crate::{Error, OrdFloat};
 
-#[cfg(all(not(feature = "std"), feature = "no_std"))]
-use crate::no_std_compat::*;
+
+/// With fewer colors than this to look up, a grid takes longer to make than it saves. An image with
+/// 48,000 colors, many of them translucent, took 33 ms with grids for its k-means, and 21 ms without.
+const MIN_LOOKUPS_FOR_GRID: usize = 100_000;
 
 impl<'pal> Nearest<'pal> {
+    /// For looking up about this many colors
     #[inline(never)]
-    pub fn new(palette: &'pal PalF) -> Result<Self, Error> {
+    pub fn for_lookups(palette: &'pal PalF, lookups: usize) -> Result<Self, Error> {
         if palette.len() > PalIndex::MAX as usize + 1 {
             return Err(Error::Unsupported);
         }
@@ -19,6 +23,7 @@ impl<'pal> Nearest<'pal> {
         let mut handle = Nearest {
             root: vp_create_node(&mut indexes, palette),
             palette,
+            grid: (lookups >= MIN_LOOKUPS_FOR_GRID).then(|| Grid::new(palette, lookups)),
             nearest_other_color_dist: [0.; MAX_COLORS],
         };
         for (i, color) in palette.as_slice().iter().enumerate() {
@@ -44,6 +49,9 @@ impl Nearest<'_> {
             if guess_diff < self.nearest_other_color_dist[likely_colormap_index as usize] {
                 return (likely_colormap_index, guess_diff);
             }
+            if let Some(found) = self.grid.as_ref().and_then(|grid| grid.search(px, likely_colormap_index, guess_diff)) {
+                return found;
+            }
             Visitor {
                 distance: guess_diff.sqrt(),
                 distance_squared: guess_diff,
@@ -67,6 +75,7 @@ impl Nearest<'_> {
 pub(crate) struct Nearest<'pal> {
     root: Node,
     palette: &'pal PalF,
+    grid: Option<Grid<'pal>>,
     nearest_other_color_dist: [f32; MAX_COLORS],
 }
 

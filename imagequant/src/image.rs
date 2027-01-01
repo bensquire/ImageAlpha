@@ -1,16 +1,18 @@
-use crate::attr::Attributes;
-use crate::blur::{liq_blur, liq_max3, liq_min3};
+use crate::attr::{Attributes, CountingOptions};
+use crate::blur::{liq_blur, liq_max3, liq_min3, ROWS_PER_TASK};
 use crate::error::*;
+use crate::hist::Histogram;
 use crate::pal::{f_pixel, PalF, PalIndexRemap, MAX_COLORS, RGBA};
-use crate::remap::DitherMapMode;
-use crate::rows::{DynamicRows, PixelsSource};
+use crate::rows::{DynamicRows, PixelsSource, TempRow};
 use crate::seacow::{RowBitmap, SeaCow};
-use crate::{PushInCapacity, LIQ_HIGH_MEMORY_LIMIT};
+use crate::PushInCapacity;
 use rgb::prelude::*;
 use core::mem::{self, MaybeUninit};
+use rayon::prelude::*;
 
-#[cfg(all(not(feature = "std"), feature = "no_std"))]
-use crate::no_std_compat::*;
+
+/// Images larger than this get no contrast maps
+const MAX_CONTRAST_MAP_PIXELS: usize = (1 << 26) / 3;
 
 /// Describes image dimensions and pixels for the library
 ///
@@ -25,6 +27,11 @@ pub struct Image<'pixels> {
     pub(crate) dither_map: Option<Box<[u8]>>,
     pub(crate) background: Option<Box<Image<'pixels>>>,
     pub(crate) fixed_colors: Vec<RGBA>,
+    /// The colors counted by the last `quantize()`. They don't depend on the number of colors
+    /// or the quality asked for, so trying others can start from here.
+    pub(crate) counted: Option<(CountingOptions, Histogram)>,
+    /// `importance_map` and `edges` are from `contrast_maps()`, not the user
+    has_contrast_maps: bool,
 }
 
 impl<'pixels> Image<'pixels> {
@@ -73,11 +80,6 @@ impl<'pixels> Image<'pixels> {
         Image::new_internal(attr, PixelsSource::Callback(Box::new(convert_row_fn)), width, height, gamma)
     }
 
-    pub(crate) fn free_histogram_inputs(&mut self) {
-        // importance_map must stay for remapping, because remap performs kmeans on potentially-unimportant pixels
-        self.px.free_histogram_inputs();
-    }
-
     pub(crate) fn new_internal(
         attr: &Attributes,
         pixels: PixelsSource<'pixels, 'pixels>,
@@ -93,7 +95,7 @@ impl<'pixels> Image<'pixels> {
             attr.verbose_print("  error: gamma must be >= 0 and <= 1 (try 1/gamma instead)");
             return Err(ValueOutOfRange);
         }
-        let img = Image {
+        Ok(Image {
             px: DynamicRows::new(
                 width,
                 height,
@@ -105,14 +107,9 @@ impl<'pixels> Image<'pixels> {
             dither_map: None,
             background: None,
             fixed_colors: Vec::new(),
-        };
-        // if image is huge or converted pixels are not likely to be reused then don't cache converted pixels
-        let low_memory_hint = !attr.use_contrast_maps && attr.use_dither_map == DitherMapMode::None;
-        let limit = if low_memory_hint { LIQ_HIGH_MEMORY_LIMIT / 8 } else { LIQ_HIGH_MEMORY_LIMIT } / mem::size_of::<f_pixel>();
-        if (img.width()) * (img.height()) > limit {
-            attr.verbose_print("  conserving memory"); // for simplicity of this API there's no explicit pixels argument,
-        }
-        Ok(img)
+            counted: None,
+            has_contrast_maps: false,
+        })
     }
 
     fn check_image_size(width: u32, height: u32) -> bool {
@@ -130,13 +127,17 @@ impl<'pixels> Image<'pixels> {
         if self.edges.is_none() {
             self.contrast_maps()?;
         }
-        let Some(mut edges) = self.edges.take() else { return Ok(()) };
+        let Some(edges) = self.edges.as_ref() else { return Ok(()) };
+        // the edges are kept for the next palette
+        let mut dither_map = edges.clone();
         let colors = palette.as_slice();
 
         let width = self.width();
-        let mut prev_row: Option<&[_]> = None;
-        let mut rows = remapped_image.rows().zip(edges.chunks_exact_mut(width)).peekable();
-        while let Some((this_row, edges)) = rows.next() {
+        let height = self.height();
+        dither_map.par_chunks_exact_mut(width).with_min_len(ROWS_PER_TASK).enumerate().for_each(|(y, edges)| {
+            let this_row = remapped_image.row(y);
+            let prev_row = y.checked_sub(1).map(|y| remapped_image.row(y));
+            let next_row = (y + 1 < height).then(|| remapped_image.row(y + 1));
             let mut lastpixel = this_row[0];
             let mut lastcol = 0;
             for (col, px) in this_row.iter().copied().enumerate().skip(1) {
@@ -145,33 +146,43 @@ impl<'pixels> Image<'pixels> {
                     continue;
                 }
                 if px != lastpixel || col == width - 1 {
-                    let mut neighbor_count = 10 * (col - lastcol);
-                    let mut i = lastcol;
-                    while i < col {
-                        if let Some(prev_row) = prev_row {
-                            let pixelabove = prev_row[i];
-                            if pixelabove == lastpixel { neighbor_count += 15; }
-                        }
-                        if let Some((next_row, _)) = rows.peek() {
-                            let pixelbelow = next_row[i];
-                            if pixelbelow == lastpixel { neighbor_count += 15; }
-                        }
-                        i += 1;
-                    }
-                    while lastcol <= col {
-                        edges[lastcol] = (f32::from(u16::from(edges[lastcol]) + 128)
+                    let same = |row: Option<&[PalIndexRemap]>| row.map_or(0, |row| row[lastcol..col].iter().filter(|&&px| px == lastpixel).count());
+                    let neighbor_count = 10 * (col - lastcol) + 15 * (same(prev_row) + same(next_row));
+                    for edge in &mut edges[lastcol..=col] {
+                        *edge = (f32::from(u16::from(*edge) + 128)
                             * (255. / (255 + 128) as f32)
                             * (1. - 20. / (20 + neighbor_count) as f32))
                             as u8;
-                        lastcol += 1;
                     }
+                    lastcol = col + 1;
                     lastpixel = px;
                 }
             }
-            prev_row = Some(this_row);
-        }
-        self.dither_map = Some(edges);
+        });
+        self.dither_map = Some(dither_map);
         Ok(())
+    }
+
+    /// Counts the image's colors, or finds them counted already by an earlier call with the same options.
+    /// Put them back with `keep_counted`.
+    pub(crate) fn take_counted(&mut self, attr: &Attributes) -> Result<Histogram, Error> {
+        let options = attr.counting_options();
+        match self.counted.take() {
+            Some((counted_with, histogram)) if counted_with == options => return Ok(histogram),
+            Some(_) if self.has_contrast_maps => {
+                self.importance_map = None;
+                self.edges = None;
+                self.has_contrast_maps = false;
+            },
+            _ => {},
+        }
+        let mut histogram = Histogram::new(attr);
+        histogram.add_image(attr, self)?;
+        Ok(histogram)
+    }
+
+    pub(crate) fn keep_counted(&mut self, attr: &Attributes, histogram: Histogram) {
+        self.counted = Some((attr.counting_options(), histogram));
     }
 
     /// Set which pixels are more important (and more likely to get a palette entry)
@@ -183,6 +194,8 @@ impl<'pixels> Image<'pixels> {
             return Err(BufferTooSmall);
         }
         self.importance_map = Some(map);
+        self.has_contrast_maps = false;
+        self.counted = None;
         Ok(())
     }
 
@@ -213,6 +226,7 @@ impl<'pixels> Image<'pixels> {
         if self.fixed_colors.len() >= MAX_COLORS { return Err(Unsupported); }
         self.fixed_colors.try_reserve(1)?;
         self.fixed_colors.push_in_cap(color);
+        self.counted = None;
         Ok(())
     }
 
@@ -241,9 +255,10 @@ impl<'pixels> Image<'pixels> {
     pub(crate) fn contrast_maps(&mut self) -> Result<(), Error> {
         let width = self.width();
         let height = self.height();
-        if width < 4 || height < 4 || (3 * width * height) > LIQ_HIGH_MEMORY_LIMIT {
+        if width < 4 || height < 4 || width * height > MAX_CONTRAST_MAP_PIXELS {
             return Ok(()); // shrug
         }
+        self.has_contrast_maps = self.importance_map.is_none();
 
         let noise = if let Some(n) = self.importance_map.as_deref_mut() { n } else {
             let vec = try_zero_vec(width * height)?;
@@ -255,54 +270,36 @@ impl<'pixels> Image<'pixels> {
             self.edges.get_or_insert_with(move || vec.into_boxed_slice())
         };
 
-        let mut rows_iter = self.px.all_rows_f()?.chunks_exact(width);
-
-        let mut next_row = rows_iter.next().ok_or(Error::InvalidPointer)?;
-        let mut curr_row = next_row;
-        let mut prev_row;
-
-        for (noise_row, edges_row) in noise[..width * height].chunks_exact_mut(width).zip(edges[..width * height].chunks_exact_mut(width)) {
-            prev_row = curr_row;
-            curr_row = next_row;
-            next_row = rows_iter.next().unwrap_or(next_row);
-            let mut prev;
-            let mut curr = curr_row[0].0;
-            let mut next = curr;
-            for i in 0..width {
-                prev = curr;
-                curr = next;
-                next = curr_row[(i + 1).min(width - 1)].0;
-                // contrast is difference between pixels neighbouring horizontally and vertically
-                let horiz = (prev + next - curr * 2.).map(f32::abs); // noise is amplified
-                let prevl = prev_row[i].0;
-                let nextl = next_row[i].0;
-                let vert = (prevl + nextl - curr * 2.).map(f32::abs);
-                let horiz = horiz.a.max(horiz.r).max(horiz.g.max(horiz.b));
-                let vert = vert.a.max(vert.r).max(vert.g.max(vert.b));
-                let edge = horiz.max(vert);
-                let mut z = (horiz - vert).abs().mul_add(-0.5, edge);
-                z = 1. - z.max(horiz.min(vert));
-                z *= z;
-                z *= z;
-                // 85 is about 1/3rd of weight (not 0, because noisy pixels still need to be included, just not as precisely).
-                noise_row[i] = z.mul_add(176., 80.) as u8;
-                edges_row[i] = ((1. - edge) * 256.) as u8;
+        let px = &self.px;
+        noise.par_chunks_mut(width * ROWS_PER_TASK).zip(edges.par_chunks_mut(width * ROWS_PER_TASK)).enumerate().try_for_each(|(task, (noise, edges))| {
+            let first_row = task * ROWS_PER_TASK;
+            let (mut above, mut here, mut below) = (TempRow::new(width)?, TempRow::new(width)?, TempRow::new(width)?);
+            px.row_f(&mut here, first_row.saturating_sub(1));
+            px.row_f(&mut below, first_row);
+            for (i, (noise_row, edges_row)) in noise.chunks_exact_mut(width).zip(edges.chunks_exact_mut(width)).enumerate() {
+                mem::swap(&mut above, &mut here);
+                mem::swap(&mut here, &mut below);
+                let next_row = px.row_f(&mut below, (first_row + i + 1).min(height - 1));
+                contrast_of_row(above.converted(), here.converted(), next_row, noise_row, edges_row);
             }
-        }
+            Ok::<_, Error>(())
+        })?;
         // noise areas are shrunk and then expanded to remove thin edges from the map
         let mut tmp = try_zero_vec(width * height)?;
         liq_max3(noise, &mut tmp, width, height);
         liq_max3(&tmp, noise, width, height);
-        liq_blur(noise, &mut tmp, width, height, 3);
+        liq_blur::<3>(noise, &mut tmp, width, height);
         liq_max3(noise, &mut tmp, width, height);
         liq_min3(&tmp, noise, width, height);
         liq_min3(noise, &mut tmp, width, height);
         liq_min3(&tmp, noise, width, height);
         liq_min3(edges, &mut tmp, width, height);
         liq_max3(&tmp, edges, width, height);
-        for (edges, noise) in edges.iter_mut().zip(noise) {
-            *edges = (*noise).min(*edges);
-        }
+        edges.par_chunks_mut(width * ROWS_PER_TASK).zip(noise.par_chunks(width * ROWS_PER_TASK)).for_each(|(edges, noise)| {
+            for (edge, &noise) in edges.iter_mut().zip(noise) {
+                *edge = noise.min(*edge);
+            }
+        });
         Ok(())
     }
 
@@ -338,6 +335,28 @@ impl<'pixels> Image<'pixels> {
             },
         };
         Image::new_internal(attr, pixels_rows, width, height, gamma)
+    }
+}
+
+/// Contrast is the difference between pixels neighbouring horizontally and vertically.
+fn contrast_of_row(prev_row: &[f_pixel], curr_row: &[f_pixel], next_row: &[f_pixel], noise_row: &mut [u8], edges_row: &mut [u8]) {
+    let last = curr_row.len() - 1;
+    for (i, (noise, edges)) in noise_row.iter_mut().zip(edges_row).enumerate() {
+        let curr = curr_row[i].0;
+        let differs = |a: f_pixel, b: f_pixel| {
+            let d = (a.0 + b.0 - curr * 2.).map(f32::abs); // noise is amplified
+            d.a.max(d.r).max(d.g.max(d.b))
+        };
+        let horiz = differs(curr_row[i.saturating_sub(1)], curr_row[(i + 1).min(last)]);
+        let vert = differs(prev_row[i], next_row[i]);
+        let edge = horiz.max(vert);
+        let mut z = (horiz - vert).abs().mul_add(-0.5, edge);
+        z = 1. - z.max(horiz.min(vert));
+        z *= z;
+        z *= z;
+        // 85 is about 1/3rd of weight (not 0, because noisy pixels still need to be included, just not as precisely).
+        *noise = z.mul_add(176., 80.) as u8;
+        *edges = ((1. - edge) * 256.) as u8;
     }
 }
 

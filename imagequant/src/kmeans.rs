@@ -1,17 +1,17 @@
 use crate::hist::{HistItem, HistogramInternal};
 use crate::nearest::Nearest;
 use crate::pal::{f_pixel, PalF, PalIndex, PalPop};
-use crate::rayoff::*;
-use crate::{CacheLineAlign, Error};
-use core::cell::RefCell;
+use crate::Error;
+use rayon::prelude::*;
 use rgb::prelude::*;
 use rgb::Argb;
 
-#[cfg(all(not(feature = "std"), feature = "no_std"))]
-use crate::no_std_compat::*;
+
+/// Enough colors to be worth handing to another core. It's fixed, so that the sums, which depend
+/// on the order of adding, don't depend on the number of cores.
+const COLORS_PER_TASK: usize = 2048;
 
 /// K-Means iteration: new palette color is computed from weighted average of colors that map best to that palette entry.
-// avoid false sharing
 pub(crate) struct Kmeans {
     averages: Vec<ColorAvg>,
     weighed_diff_sum: f64,
@@ -59,30 +59,18 @@ impl Kmeans {
             return Ok(0.);
         }
 
-        let n = Nearest::new(palette)?;
+        let n = Nearest::for_lookups(palette, hist.items.len())?;
         let colors = palette.as_slice();
-        let len = colors.len();
-
-        let tls = ThreadLocal::new();
         let total = hist.total_perceptual_weight;
 
-        // chunk size is a trade-off between parallelization and overhead
-        hist.items.par_chunks_mut(256).for_each_init(
-            || tls.get_or(move || CacheLineAlign(RefCell::new(Self::new(len)))),
-            move |kmeans, batch| {
-                let Ok(mut tls) = kmeans.0.try_borrow_mut() else {
-                    debug_assert!(false);
-                    return;
-                };
-                if let Ok(ref mut kmeans) = *tls {
-                    kmeans.iterate_batch(batch, &n, colors, adjust_weight);
-                }
-            });
-
-        let diff = tls.into_iter()
-            .map(|c| c.0.into_inner())
-            .reduce(Self::try_merge)
-            .transpose()?
+        let diff = hist.items.par_chunks_mut(COLORS_PER_TASK)
+            .map(|batch| {
+                let mut kmeans = Self::new(colors.len())?;
+                kmeans.iterate_batch(batch, &n, colors, adjust_weight);
+                Ok(kmeans)
+            })
+            .collect::<Result<Vec<_>, Error>>()?
+            .into_iter().reduce(Self::merge)
             .map_or(0., |kmeans| kmeans.finalize(palette) / total);
 
         replace_unused_colors(palette, hist)?;
@@ -116,14 +104,6 @@ impl Kmeans {
         });
         self
     }
-
-    #[inline]
-    pub fn try_merge<E>(old: Result<Self, E>, new: Result<Self, E>) -> Result<Self, E> {
-        match (old, new) {
-            (Ok(old), Ok(new)) => Ok(Self::merge(old, new)),
-            (Err(e), _) | (_, Err(e)) => Err(e),
-        }
-    }
 }
 
 /// kmeans may have merged or obsoleted some palette entries.
@@ -132,7 +112,7 @@ fn replace_unused_colors(palette: &mut PalF, hist: &HistogramInternal) -> Result
     for pal_idx in 0..palette.len() {
         let Some(pop) = palette.pop_as_slice().get(pal_idx) else { break };
         if pop.popularity() == 0. && !pop.is_fixed() {
-            let n = Nearest::new(palette)?;
+            let n = Nearest::for_lookups(palette, hist.items.len())?;
             let mut worst = None;
             let mut worst_diff = 0.;
             let colors = palette.as_slice();
