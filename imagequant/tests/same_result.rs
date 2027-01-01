@@ -1,6 +1,6 @@
 //! Ways of being quicker that mustn't change the result
 
-use imagequant::{Attributes, Image, RGBA};
+use imagequant::{Attributes, ControlFlow, Error, Image, RGBA};
 
 const WIDTH: usize = 400;
 const HEIGHT: usize = 420;
@@ -34,17 +34,36 @@ fn quantize(attributes: &Attributes, image: &mut Image<'_>, dithering: f32) -> (
     result.remapped(image).unwrap()
 }
 
+fn on_one_core_and_on_many(quantize: impl Fn() -> (Vec<RGBA>, Vec<u8>) + Sync) -> [(Vec<RGBA>, Vec<u8>); 2] {
+    [1, 7].map(|cores| rayon::ThreadPoolBuilder::new().num_threads(cores).build().unwrap().install(&quantize))
+}
+
+/// Uses one image for all the settings in turn, and a new one for each
+#[track_caller]
+fn assert_same_when_used_before<'a>(new_image: impl Fn() -> Image<'a>, settings: &[(i32, u32, f32)]) {
+    let mut used = new_image();
+    for &(speed, max_colors, dithering) in settings {
+        let attributes = attributes(speed, max_colors);
+        let expected = quantize(&attributes, &mut new_image(), dithering);
+
+        let result = quantize(&attributes, &mut used, dithering);
+
+        let (width, height) = (used.width(), used.height());
+        assert!(result == expected, "{width} x {height}, speed {speed}, {max_colors} colors, dithering {dithering}");
+    }
+}
+
 #[test]
 fn on_any_number_of_cores() {
     let pixels = picture();
     // higher speeds dither in separate parts, one for each core
     for (speed, dithering) in [(1, 1.), (3, 0.), (8, 0.)] {
-        let [one, many] = [1, 7].map(|cores| {
-            rayon::ThreadPoolBuilder::new().num_threads(cores).build().unwrap().install(|| {
-                let attributes = attributes(speed, 256);
-                quantize(&attributes, &mut attributes.new_image_borrowed(&pixels, WIDTH, HEIGHT, 0.).unwrap(), dithering)
-            })
+        let attributes = attributes(speed, 256);
+
+        let [one, many] = on_one_core_and_on_many(|| {
+            quantize(&attributes, &mut attributes.new_image_borrowed(&pixels, WIDTH, HEIGHT, 0.).unwrap(), dithering)
         });
+
         assert!(one == many, "speed {speed}, dithering {dithering}");
     }
 }
@@ -52,13 +71,12 @@ fn on_any_number_of_cores() {
 #[test]
 fn on_any_number_of_cores_when_palette_entries_are_as_near_as_each_other() {
     let pixels = picture();
-    let [one, many] = [1, 7].map(|cores| {
-        rayon::ThreadPoolBuilder::new().num_threads(cores).build().unwrap().install(|| {
-            let mut attributes = attributes(1, 256);
-            // rounds some entries to the same color
-            attributes.set_min_posterization(4).unwrap();
-            quantize(&attributes, &mut attributes.new_image_borrowed(&pixels, WIDTH, HEIGHT, 0.).unwrap(), 1.)
-        })
+    let mut attributes = attributes(1, 256);
+    // rounds some entries to the same color
+    attributes.set_min_posterization(4).unwrap();
+
+    let [one, many] = on_one_core_and_on_many(|| {
+        quantize(&attributes, &mut attributes.new_image_borrowed(&pixels, WIDTH, HEIGHT, 0.).unwrap(), 1.)
     });
 
     assert!(one == many);
@@ -67,16 +85,44 @@ fn on_any_number_of_cores_when_palette_entries_are_as_near_as_each_other() {
 #[test]
 fn from_an_image_that_has_been_used_before() {
     let pixels = picture();
-    let new_image = || Attributes::new().new_image_borrowed(&pixels, WIDTH, HEIGHT, 0.).unwrap();
-    let mut used = new_image();
 
-    for (speed, max_colors, dithering) in [(3, 256, 1.), (3, 16, 1.), (1, 16, 0.), (1, 100, 1.), (10, 100, 1.), (3, 256, 1.)] {
-        let attributes = attributes(speed, max_colors);
-        let expected = quantize(&attributes, &mut new_image(), dithering);
+    assert_same_when_used_before(
+        || Attributes::new().new_image_borrowed(&pixels, WIDTH, HEIGHT, 0.).unwrap(),
+        &[(3, 256, 1.), (3, 16, 1.), (1, 16, 0.), (1, 100, 1.), (10, 100, 1.), (3, 256, 1.)],
+    );
+}
 
-        let result = quantize(&attributes, &mut used, dithering);
+#[test]
+fn from_an_image_with_its_own_importance_map_that_has_been_used_before() {
+    let pixels = picture();
+    let importance: Vec<u8> = (0..pixels.len()).map(|i| (i % 251) as u8).collect();
 
-        assert!(result == expected, "speed {speed}, {max_colors} colors, dithering {dithering}");
+    assert_same_when_used_before(
+        || {
+            let mut image = Attributes::new().new_image_borrowed(&pixels, WIDTH, HEIGHT, 0.).unwrap();
+            image.set_importance_map(&importance[..]).unwrap();
+            image
+        },
+        &[(3, 16, 1.), (3, 16, 1.), (10, 16, 0.)],
+    );
+}
+
+#[test]
+fn from_images_with_fixed_colors_that_have_been_used_before() {
+    let picture = picture();
+    // small ones of many sizes, for some to fill the table of counted colors exactly
+    for (width, height) in (1..40).flat_map(|width| [(width, 1), (width, 4)]) {
+        assert_same_when_used_before(
+            || {
+                let pixels = &picture[WIDTH - 50..][..width * height];
+                let mut image = Attributes::new().new_image_borrowed(pixels, width, height, 0.).unwrap();
+                for r in [1, 2] {
+                    image.add_fixed_color(RGBA { r, g: 200, b: 100, a: 255 }).unwrap();
+                }
+                image
+            },
+            &[(5, 20, 0.), (5, 20, 0.), (10, 20, 0.)],
+        );
     }
 }
 
@@ -100,43 +146,17 @@ fn from_an_image_with_colors_added_after_it_was_used() {
 }
 
 #[test]
-fn from_an_image_with_its_own_importance_map_that_has_been_used_before() {
+fn from_an_image_whose_last_use_was_cancelled() {
     let pixels = picture();
-    let attributes = attributes(3, 16);
-    let importance: Vec<u8> = (0..pixels.len()).map(|i| (i % 251) as u8).collect();
-    let new_image = || {
-        let mut image = attributes.new_image_borrowed(&pixels, WIDTH, HEIGHT, 0.).unwrap();
-        image.set_importance_map(&importance[..]).unwrap();
-        image
-    };
-    let expected = quantize(&attributes, &mut new_image(), 1.);
+    let new_image = || Attributes::new().new_image_borrowed(&pixels, WIDTH, HEIGHT, 0.).unwrap();
+    let mut cancelled = attributes(3, 16);
+    cancelled.set_progress_callback(|_| ControlFlow::Break);
     let mut used = new_image();
-    quantize(&attributes, &mut used, 1.);
+    assert_eq!(cancelled.quantize(&mut used).err(), Some(Error::Aborted));
+    let attributes = attributes(10, 16);
+    let expected = quantize(&attributes, &mut new_image(), 0.);
 
-    let result = quantize(&attributes, &mut used, 1.);
+    let result = quantize(&attributes, &mut used, 0.);
 
     assert!(result == expected);
-}
-
-#[test]
-fn from_images_with_fixed_colors_that_have_been_used_before() {
-    // small ones of many sizes, for some to fill the table of counted colors exactly
-    for (width, height) in (1..40).flat_map(|width| [(width, 1), (width, 4)]) {
-        let pixels = &picture()[WIDTH - 50..][..width * height];
-        let attributes = attributes(5, 20);
-        let new_image = || {
-            let mut image = attributes.new_image_borrowed(pixels, width, height, 0.).unwrap();
-            for r in [1, 2] {
-                image.add_fixed_color(RGBA { r, g: 200, b: 100, a: 255 }).unwrap();
-            }
-            image
-        };
-        let expected = quantize(&attributes, &mut new_image(), 0.);
-        let mut used = new_image();
-        quantize(&attributes, &mut used, 0.);
-
-        let result = quantize(&attributes, &mut used, 0.);
-
-        assert!(result == expected, "{width} x {height}");
-    }
 }

@@ -2,10 +2,10 @@
 
 use crate::image::Image;
 use crate::nearest::Nearest;
-use crate::pal::{f_pixel, PalF, PalIndexRemap, ARGBF};
+use crate::pal::{f_pixel, PalF, PalIndex, ARGBF};
 use crate::quant::QuantizationResult;
 use crate::remap::DitherMapMode;
-use crate::rows::{DynamicRows, TempRow};
+use crate::rows::{try_default_vec, DynamicRows, TempRow};
 use crate::seacow::RowBitmapMut;
 use crate::Error;
 use core::mem::MaybeUninit;
@@ -18,7 +18,7 @@ const ROWS_PER_CHECKPOINT: usize = 16;
 ///
 ///  If `output_image_is_remapped` is true, only pixels noticeably changed by error diffusion will be written to output image.
 #[inline(never)]
-pub(crate) fn remap_to_palette_floyd(image: &Image, mut output_pixels: RowBitmapMut<'_, MaybeUninit<PalIndexRemap>>, palette: &PalF, quant: &QuantizationResult, max_error: f32, output_image_is_remapped: bool) -> Result<(), Error> {
+pub(crate) fn remap_to_palette_floyd(image: &Image, mut output_pixels: RowBitmapMut<'_, MaybeUninit<PalIndex>>, palette: &PalF, quant: &QuantizationResult, max_error: f32, output_image_is_remapped: bool) -> Result<(), Error> {
     let (width, height) = (image.width(), image.height());
     let progress_stage1 = if quant.use_dither_map != DitherMapMode::None { 20. } else { 0. };
     let is_aborted = |parts_done: f32| quant.remap_progress(progress_stage1 + parts_done * (100. - progress_stage1));
@@ -27,7 +27,7 @@ pub(crate) fn remap_to_palette_floyd(image: &Image, mut output_pixels: RowBitmap
     }
 
     let dither_map = if quant.use_dither_map != DitherMapMode::None {
-        image.dither_map.as_deref().or(image.edges.as_deref()).unwrap_or(&[])
+        image.dither_map.as_deref().or(image.edges()).unwrap_or(&[])
     } else {
         &[]
     };
@@ -39,7 +39,7 @@ pub(crate) fn remap_to_palette_floyd(image: &Image, mut output_pixels: RowBitmap
 
     let nearest = Nearest::for_lookups(palette, width * height)?;
     let palette = palette.as_slice();
-    let transparent_index = if image.background.is_some() { nearest.search(&f_pixel::default(), 0).0 as PalIndexRemap } else { 0 };
+    let transparent_index = if image.background.is_some() { nearest.search(&f_pixel::default(), 0).0 } else { 0 };
     let background = image.background.as_ref().map(|bg| &bg.px)
         .filter(|_| palette[transparent_index as usize].is_fully_transparent());
 
@@ -53,7 +53,7 @@ pub(crate) fn remap_to_palette_floyd(image: &Image, mut output_pixels: RowBitmap
         palette,
         transparent_index,
         // when using remapping on top of a background, lots of pixels may be transparent, making poor guesses
-        // (guesses are only for speed, don't affect visuals)
+        // (guesses are for speed, and make no difference except between entries that are as near as each other)
         guess_from_output: output_image_is_remapped && background.is_none(),
     };
 
@@ -84,20 +84,20 @@ struct Dithering<'a> {
     max_error: f32,
     nearest: &'a Nearest<'a>,
     palette: &'a [f_pixel],
-    transparent_index: PalIndexRemap,
+    transparent_index: PalIndex,
     guess_from_output: bool,
 }
 
 /// Rows to dither on one core
 struct Part<'a> {
     first_row: usize,
-    rows: RowBitmapMut<'a, MaybeUninit<PalIndexRemap>>,
+    rows: RowBitmapMut<'a, MaybeUninit<PalIndex>>,
     /// Errors to spread to the next row
     errors: Errors,
     /// What `errors` was along the way
     checkpoints: Vec<Errors>,
     /// What `rows` was before dithering, if that's where guesses are from
-    guesses: Vec<MaybeUninit<PalIndexRemap>>,
+    guesses: Vec<MaybeUninit<PalIndex>>,
 }
 
 /// For two rows, which take turns in being the one that's dithered and the one after it
@@ -105,11 +105,8 @@ type Errors = Box<[f_pixel]>;
 
 impl Dithering<'_> {
     fn no_errors(&self) -> Result<Errors, Error> {
-        let mut errors = Vec::new();
-        let len = (self.px.width as usize + 2) * 2; // +2 saves from checking out of bounds access
-        errors.try_reserve_exact(len)?;
-        errors.resize(len, f_pixel::default());
-        Ok(errors.into_boxed_slice())
+        // +2 saves from checking out of bounds access
+        Ok(try_default_vec((self.px.width() + 2) * 2)?.into())
     }
 
     /// The same result as dithering all rows one after another, on many cores.
@@ -193,7 +190,7 @@ impl Dithering<'_> {
     }
 
     #[inline(never)]
-    fn dither_row(&self, row: usize, output_pixels_row: &mut [MaybeUninit<PalIndexRemap>], errors: &mut [f_pixel], temp_rows: &mut TempRows) {
+    fn dither_row(&self, row: usize, output_pixels_row: &mut [MaybeUninit<PalIndex>], errors: &mut [f_pixel], temp_rows: &mut TempRows) {
         let width = self.px.width as usize;
         let row_pixels = &self.px.row_f(&mut temp_rows.px, row)[..width];
         let bg_pixels = self.background.map_or(&[][..], |bg| bg.row_f(&mut temp_rows.background, row));
@@ -228,9 +225,8 @@ impl Dithering<'_> {
             } else {
                 last_match
             };
-            let (matched, dither_diff) = self.nearest.search(&spx, guessed_match as _);
-            let mut matched = matched as PalIndexRemap;
-            last_match = matched as PalIndexRemap;
+            let (mut matched, dither_diff) = self.nearest.search(&spx, guessed_match);
+            last_match = matched;
             let mut output_px = self.palette[last_match as usize];
             if let Some(bg_pixel) = bg_pixels.get(col) {
                 // if the background makes better match *with* dithering, it's a definitive win
@@ -314,35 +310,9 @@ fn ratio_within_range(s: ARGBF, px: f_pixel) -> f32 {
     })
 }
 
-#[cfg(not(target_arch = "aarch64"))]
-fn sum_of_squares(px: &f_pixel) -> f32 {
-    px.r.mul_add(px.r, px.g * px.g) + px.b.mul_add(px.b, px.a * px.a)
-}
-
-#[cfg(not(target_arch = "aarch64"))]
-fn get_dithered_pixel(dither_level: f32, max_dither_error: f32, thiserr: &f_pixel, px: &f_pixel) -> f_pixel {
-    let s = thiserr.0 * dither_level;
-    // This prevents gaudy green pixels popping out of the blue (or red or black! ;)
-    let dither_error = sum_of_squares(&f_pixel(s));
-    if dither_error < MIN_DITHER_ERROR {
-        // don't dither areas that don't have noticeable error — makes file smaller
-        return *px;
-    }
-    let mut ratio = ratio_within_range(s, *px);
-    if dither_error > max_dither_error {
-        ratio *= 0.8;
-    }
-    f_pixel(ARGBF {
-        a: (px.a + s.a).clamp(0., 1.),
-        r: s.r.mul_add(ratio, px.r),
-        g: s.g.mul_add(ratio, px.g),
-        b: s.b.mul_add(ratio, px.b),
-    })
-}
-
-/// The same as above, to the last bit. Each pixel waits for the one before it, so dithering takes as long as
-/// this does. Writing the color out in parts, to be read back whole for the search, was a quarter of it.
-#[cfg(target_arch = "aarch64")]
+/// The same as `tests::sum_of_squares`, to the last bit. Each pixel waits for the one before it, so dithering
+/// takes as long as this and `get_dithered_pixel` do. Writing the color out in parts, to be read back whole for
+/// the search, was a quarter of it.
 #[inline(always)]
 fn sum_of_squares(px: &f_pixel) -> f32 {
     use core::arch::aarch64::*;
@@ -355,7 +325,7 @@ fn sum_of_squares(px: &f_pixel) -> f32 {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+/// The same as `tests::get_dithered_pixel`, to the last bit
 #[inline(always)]
 fn get_dithered_pixel(dither_level: f32, max_dither_error: f32, thiserr: &f_pixel, px: &f_pixel) -> f_pixel {
     use core::arch::aarch64::*;
@@ -379,5 +349,49 @@ fn get_dithered_pixel(dither_level: f32, max_dither_error: f32, thiserr: &f_pixe
         let mut result = f_pixel::default();
         vst1q_f32((&mut result as *mut f_pixel).cast::<f32>(), dithered);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sum_of_squares(px: &f_pixel) -> f32 {
+        px.r.mul_add(px.r, px.g * px.g) + px.b.mul_add(px.b, px.a * px.a)
+    }
+
+    fn get_dithered_pixel(dither_level: f32, max_dither_error: f32, thiserr: &f_pixel, px: &f_pixel) -> f_pixel {
+        let s = thiserr.0 * dither_level;
+        // This prevents gaudy green pixels popping out of the blue (or red or black! ;)
+        let dither_error = sum_of_squares(&f_pixel(s));
+        if dither_error < MIN_DITHER_ERROR {
+            // don't dither areas that don't have noticeable error — makes file smaller
+            return *px;
+        }
+        let mut ratio = ratio_within_range(s, *px);
+        if dither_error > max_dither_error {
+            ratio *= 0.8;
+        }
+        f_pixel(ARGBF {
+            a: (px.a + s.a).clamp(0., 1.),
+            r: s.r.mul_add(ratio, px.r),
+            g: s.g.mul_add(ratio, px.g),
+            b: s.b.mul_add(ratio, px.b),
+        })
+    }
+
+    #[test]
+    fn neon_gives_the_same_bits() {
+        let bits = |px: f_pixel| [px.a, px.r, px.g, px.b].map(f32::to_bits);
+        for i in 0..100_000u32 {
+            let random = |n: u32| f32::from((i * 8 + n).wrapping_mul(0x9E37_79B9).rotate_left(11).wrapping_mul(0x85EB_CA6B) as u16) / 65535.;
+            let px = f_pixel(ARGBF { a: random(0), r: random(1), g: random(2), b: random(3) });
+            let around_zero = ARGBF { a: random(4) - 0.5, r: random(5) - 0.5, g: random(6) - 0.5, b: random(7) - 0.5 };
+            // from too small to matter to large enough to go out of range
+            let error = f_pixel(around_zero * [0.005, 0.1, 2.][i as usize % 3]);
+
+            assert_eq!(super::sum_of_squares(&error).to_bits(), sum_of_squares(&error).to_bits(), "{error:?}");
+            assert_eq!(bits(super::get_dithered_pixel(0.9, 0.1, &error, &px)), bits(get_dithered_pixel(0.9, 0.1, &error, &px)), "{px:?}, {error:?}");
+        }
     }
 }

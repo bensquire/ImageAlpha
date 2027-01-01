@@ -154,10 +154,12 @@ extension ImageCanvasNSView {
 
 // MARK: - Drag Out
 
-/// What a drag-out carries: a way to the PNG on the screen when the drag began,
-/// whose result may still be on its way, and the name to give it.
+/// What a drag-out carries: the PNG on the screen when the drag began, whose
+/// result may still be on its way, and the name to give it. The pasteboard keeps
+/// it until the next drag, so it mustn't hold on to the document: a task lets go
+/// of what it used once it's done.
 struct PromisedPNG {
-    let data: () async throws -> Data
+    let data: Task<Data, Error>
     let fileName: String
 }
 
@@ -224,7 +226,7 @@ extension ImageCanvasNSView: NSDraggingSource, NSFilePromiseProviderDelegate {
                 guard let promised else {
                     throw CocoaError(.fileWriteUnknown, userInfo: [NSURLErrorKey: url])
                 }
-                try await promised.data().write(to: url, options: .withoutOverwriting)
+                try await promised.data.value.write(to: url, options: .withoutOverwriting)
                 handler(nil)
             } catch {
                 handler(error)

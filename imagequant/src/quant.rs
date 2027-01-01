@@ -5,7 +5,7 @@ use crate::hist::{Histogram, HistogramInternal};
 use crate::image::Image;
 use crate::kmeans::Kmeans;
 use crate::mediancut::mediancut;
-use crate::pal::{PalF, PalIndexRemap, PalLen, PalPop, Palette, MAX_COLORS, RGBA};
+use crate::pal::{PalF, PalIndex, PalLen, PalPop, Palette, MAX_COLORS, RGBA};
 use crate::pal::{internal_mse_to_standard_mse, unit_mse_to_internal_mse};
 use crate::remap::{remap_to_palette, DitherMapMode, Remapped};
 use crate::seacow::RowBitmapMut;
@@ -14,7 +14,6 @@ use arrayvec::ArrayVec;
 use core::cmp::Reverse;
 use core::fmt;
 use core::mem::MaybeUninit;
-
 
 /// Remapping step, computed from [`Attributes::quantize()`]
 pub struct QuantizationResult {
@@ -28,11 +27,13 @@ pub struct QuantizationResult {
     pub(crate) min_posterization_output: u8,
     pub(crate) use_dither_map: DitherMapMode,
     pub(crate) seamless_dithering: bool,
+    use_contrast_maps: bool,
 }
 
 impl QuantizationResult {
-    pub(crate) fn new(attr: &Attributes, hist: HistogramInternal, freeze_result_colors: bool, gamma: f64) -> Result<Self, Error> {
+    pub(crate) fn new(attr: &Attributes, hist: HistogramInternal, freeze_result_colors: bool) -> Result<Self, Error> {
         if attr.progress(f32::from(attr.progress_stage1)) { return Err(Aborted); }
+        let gamma = hist.gamma;
         let (max_mse, target_mse, target_mse_is_zero) = attr.target_mse(hist.items.len());
         let (mut palette, palette_error) = find_best_palette(attr, target_mse, target_mse_is_zero, max_mse, hist)?;
         if freeze_result_colors {
@@ -70,20 +71,21 @@ impl QuantizationResult {
             },
             dither_level: 1.,
             seamless_dithering: attr.seamless_dithering,
+            use_contrast_maps: attr.use_contrast_maps,
         })
     }
 
     /// This is 100% redundant and unnecessary. This work is done anyway when remap is called.
     /// However, this can be called before calling `image.set_background()`, so it may allow better parallelization while the background is generated on another thread.
     #[doc(hidden)]
-    pub fn optionally_prepare_for_dithering_with_background_set(&mut self, image: &mut Image<'_>, output_buf: &mut [MaybeUninit<PalIndexRemap>]) -> Result<(), Error> {
+    pub fn optionally_prepare_for_dithering_with_background_set(&mut self, image: &mut Image<'_>, output_buf: &mut [MaybeUninit<PalIndex>]) -> Result<(), Error> {
         let mut output_pixels = RowBitmapMut::new_contiguous(output_buf, image.width());
         Self::optionally_generate_dither_map(self.use_dither_map, image, true, &mut output_pixels, &mut self.palette)?;
         Ok(())
     }
 
     #[inline(never)]
-    pub(crate) fn write_remapped_image_rows_internal(&mut self, image: &mut Image, mut output_pixels: RowBitmapMut<'_, MaybeUninit<PalIndexRemap>>) -> Result<(), Error> {
+    pub(crate) fn write_remapped_image_rows_internal(&mut self, image: &mut Image, mut output_pixels: RowBitmapMut<'_, MaybeUninit<PalIndex>>) -> Result<(), Error> {
         let progress_stage1 = if self.use_dither_map != DitherMapMode::None { 20 } else { 0 };
         if self.remap_progress(progress_stage1 as f32 * 0.25) {
             return Err(Error::Aborted);
@@ -96,7 +98,7 @@ impl QuantizationResult {
         });
         if self.dither_level == 0. {
             palette.init_int_palette(&mut remapped.int_palette, self.gamma, self.min_posterization_output);
-            remapped.palette_error = Some(remap_to_palette(&image.px, image.background.as_deref(), image.importance_map.as_deref(), &mut output_pixels, &mut palette)?.0);
+            remapped.palette_error = Some(remap_to_palette(&image.px, image.background.as_deref(), image.importance(self.use_contrast_maps), &mut output_pixels, &mut palette)?.0);
         } else {
             let uses_background = image.background.is_some();
             let dither_map_error = Self::optionally_generate_dither_map(self.use_dither_map, image, uses_background, &mut output_pixels, &mut palette)?;
@@ -117,7 +119,7 @@ impl QuantizationResult {
         Ok(())
     }
 
-    fn optionally_generate_dither_map(use_dither_map: DitherMapMode, image: &mut Image<'_>, uses_background: bool, output_pixels: &mut RowBitmapMut<'_, MaybeUninit<PalIndexRemap>>, palette: &mut PalF) -> Result<Option<f64>, Error> {
+    fn optionally_generate_dither_map(use_dither_map: DitherMapMode, image: &mut Image<'_>, uses_background: bool, output_pixels: &mut RowBitmapMut<'_, MaybeUninit<PalIndex>>, palette: &mut PalF) -> Result<Option<f64>, Error> {
         let is_image_huge = (image.px.width * image.px.height) > 2000 * 2000;
         let allow_dither_map = use_dither_map == DitherMapMode::Always || (!is_image_huge && use_dither_map != DitherMapMode::None);
         let generate_dither_map = allow_dither_map && image.dither_map.is_none();
@@ -126,7 +128,7 @@ impl QuantizationResult {
         }
 
         // If dithering (with dither map) is required, this image is used to find areas that require dithering
-        let (palette_error, row_pointers_remapped) = remap_to_palette(&image.px, None, image.importance_map.as_deref(), output_pixels, palette)?;
+        let (palette_error, row_pointers_remapped) = remap_to_palette(&image.px, None, image.importance(true), output_pixels, palette)?;
         image.update_dither_map(&row_pointers_remapped, &*palette, uses_background)?;
         Ok(Some(palette_error))
     }
@@ -227,8 +229,6 @@ impl QuantizationResult {
         self.progress_callback = None;
     }
 
-
-
     // true == abort
     pub(crate) fn remap_progress(&self, percent: f32) -> bool {
         self.progress_callback.as_ref().map_or(false, |cb| cb(percent) == ControlFlow::Break)
@@ -237,7 +237,7 @@ impl QuantizationResult {
     /// Remap image into a palette + indices.
     ///
     /// Returns the palette and a 1-byte-per-pixel uncompressed bitmap
-    pub fn remapped(&mut self, image: &mut Image<'_>) -> Result<(Vec<RGBA>, Vec<PalIndexRemap>), Error> {
+    pub fn remapped(&mut self, image: &mut Image<'_>) -> Result<(Vec<RGBA>, Vec<PalIndex>), Error> {
         let mut buf = Vec::new();
         let pal = self.remap_into_vec(image, &mut buf)?;
         Ok((pal, buf))
@@ -249,7 +249,7 @@ impl QuantizationResult {
     ///
     /// Returns the palette.
     #[inline]
-    pub fn remap_into_vec(&mut self, image: &mut Image<'_>, buf: &mut Vec<PalIndexRemap>) -> Result<Vec<RGBA>, Error> {
+    pub fn remap_into_vec(&mut self, image: &mut Image<'_>, buf: &mut Vec<PalIndex>) -> Result<Vec<RGBA>, Error> {
         let len = image.width() * image.height();
         // Capacity is essential here, as it creates uninitialized buffer
         unsafe {
@@ -270,7 +270,7 @@ impl QuantizationResult {
     /// You should call [`palette()`][Self::palette] _after_ this call, but not before it,
     /// because remapping refines the palette.
     #[inline]
-    pub fn remap_into(&mut self, image: &mut Image<'_>, output_buf: &mut [MaybeUninit<PalIndexRemap>]) -> Result<(), Error> {
+    pub fn remap_into(&mut self, image: &mut Image<'_>, output_buf: &mut [MaybeUninit<PalIndex>]) -> Result<(), Error> {
         let required_size = (image.width()) * (image.height());
         let output_buf = output_buf.get_mut(0..required_size).ok_or(BufferTooSmall)?;
 
@@ -334,6 +334,7 @@ impl Clone for QuantizationResult {
             min_posterization_output: self.min_posterization_output,
             use_dither_map: self.use_dither_map,
             seamless_dithering: self.seamless_dithering,
+            use_contrast_maps: self.use_contrast_maps,
         }
     }
 }
@@ -398,7 +399,7 @@ pub(crate) fn find_best_palette(attr: &Attributes, target_mse: f64, target_mse_i
     let mut palette_error = None;
     let mut palette = loop {
         let max_mse_per_color = target_mse.max(palette_error.unwrap_or(quality_to_mse(1))).max(quality_to_mse(51)) * 1.2;
-        let mut new_palette = mediancut(&mut hist, max_colors, target_mse * target_mse_overshoot, max_mse_per_color)?
+        let mut new_palette = mediancut(&mut hist, max_colors, target_mse * target_mse_overshoot, max_mse_per_color)
             .with_fixed_colors(attr.max_colors, &hist.fixed_colors);
 
         let stage_done = (f32::from(trials_left.max(0)) / f32::from(total_trials + 1)).mul_add(-(f32::from(trials_left.max(0)) / f32::from(total_trials + 1)), 1.);
@@ -432,7 +433,6 @@ pub(crate) fn find_best_palette(attr: &Attributes, target_mse: f64, target_mse_i
 
     Ok((palette, palette_error))
 }
-
 
 fn refine_palette(palette: &mut PalF, attr: &Attributes, hist: &mut HistogramInternal, max_mse: Option<f64>, palette_error: &mut Option<f64>) -> Result<(), Error> {
     let (iterations, iteration_limit) = attr.kmeans_iterations(hist.items.len(), palette_error.is_some());

@@ -89,11 +89,17 @@ struct DocumentModelTests {
         #expect(uniqueColors(in: try #require(DecodedImage(pngData: data)).rgba).count <= 4)
     }
 
-    @MainActor @Test func currentDataIsForTheParametersAsTheyStand() async throws {
-        // Arrange
+    /// With the result in, all 256 colours of it
+    @MainActor private func makeModelShowingGradient() async throws -> DocumentModel {
         let model = DocumentModel()
         try model.loadImage(from: writeGradientPNG(named: "gradient.png"))
-        await settle(model)
+        _ = try await model.currentPNGData()
+        return model
+    }
+
+    @MainActor @Test func currentDataIsForTheParametersAsTheyStand() async throws {
+        // Arrange
+        let model = try await makeModelShowingGradient()
 
         // Act: as Copy does, straight after a change
         model.numberOfColors = 4
@@ -105,16 +111,10 @@ struct DocumentModelTests {
 
     // MARK: - Previews
 
-    private func makeSurface() throws -> IOSurface {
-        try #require(IOSurface(properties: [.width: 1, .height: 1, .bytesPerElement: 4]))
-    }
-
     @MainActor @Test func aPreviewShowsUntilTheResultIsIn() async throws {
         // Arrange
-        let model = DocumentModel()
+        let model = try await makeModelShowingGradient()
         let surface = try makeSurface()
-        try model.loadImage(from: writeGradientPNG(named: "gradient.png"))
-        await settle(model)
         model.drawPreview = { _, _ in surface }
 
         // Act
@@ -132,10 +132,8 @@ struct DocumentModelTests {
 
     @MainActor @Test func previewsSkipToTheNewestParameters() async throws {
         // Arrange: the first preview is held up until the slider has moved on
-        let model = DocumentModel()
+        let model = try await makeModelShowingGradient()
         let surface = try makeSurface()
-        try model.loadImage(from: writeGradientPNG(named: "gradient.png"))
-        await settle(model)
         let (slider, finishFirst) = AsyncStream<Void>.makeStream()
         var drawn: [Int] = []
         model.drawPreview = { _, options in
@@ -158,10 +156,8 @@ struct DocumentModelTests {
 
     @MainActor @Test func aPreviewSlowerThanTheResultIsNotShown() async throws {
         // Arrange
-        let model = DocumentModel()
+        let model = try await makeModelShowingGradient()
         let surface = try makeSurface()
-        try model.loadImage(from: writeGradientPNG(named: "gradient.png"))
-        await settle(model)
         let (result, resultIsIn) = AsyncStream<Void>.makeStream()
         model.drawPreview = { _, _ in
             for await _ in result {}
@@ -185,7 +181,7 @@ struct DocumentModelTests {
         let surface = try makeSurface()
         model.speed = 10
         try model.loadImage(from: writeTestPNG(named: "image.png"))
-        await settle(model)
+        _ = try await model.currentPNGData()
         model.drawPreview = { _, _ in surface }
 
         // Act: a result lands within 50 ms of the next change, before the pause
@@ -203,6 +199,28 @@ struct DocumentModelTests {
         // Assert: or the picture would jump back to it for a moment
         #expect(landed)
         #expect(model.preview === surface)
+    }
+
+    @MainActor @Test func goingBackToTheLastResultDrawsNoPreview() async throws {
+        // Arrange: 256 colours, then 4
+        let model = try await makeModelShowingGradient()
+        model.numberOfColors = 4
+        _ = try await model.currentPNGData()
+        await model.previewTask?.value
+        var drawn: [Int] = []
+        model.drawPreview = { _, options in
+            drawn.append(options.numberOfColors)
+            return nil
+        }
+
+        // Act
+        model.numberOfColors = 256
+        await model.previewTask?.value
+        _ = try await model.currentPNGData()
+
+        // Assert: it used to show a rough picture, then the one it already had
+        #expect(drawn.isEmpty)
+        #expect(model.resultStats?.paletteCount ?? 0 > 4)
     }
 
     @MainActor @Test func revertDoesNotLeaveTheOldImagesPreviewUp() async throws {
@@ -261,12 +279,6 @@ struct DocumentModelTests {
         return try makeTestCGImage(width: side, height: side, rgba: rgba)
     }
 
-    /// Past the parameters' debounce, and any quantizing it set off.
-    @MainActor private func settle(_ model: DocumentModel) async {
-        await model.parameterTask?.value
-        while model.isBusy { await Task.yield() }
-    }
-
     @MainActor @Test func aSaveOvertakenByRevertWritesTheNewImage() async throws {
         // Arrange: the rings, then a little noise, whose result is in long
         // before the rings are encoded and is larger
@@ -275,7 +287,7 @@ struct DocumentModelTests {
         let model = DocumentModel()
         model.speed = 10
         try model.loadImage(from: before)
-        await settle(model)
+        _ = try await model.currentPNGData()
 
         // Act: the save starts encoding, and the file is read again meanwhile
         let save = Task { try await model.finalPNGData() }
@@ -295,10 +307,10 @@ struct DocumentModelTests {
         model.speed = 10
         model.numberOfColors = 2
         try model.loadImage(from: writePNG(makeRingsImage(), named: "rings.png"))
-        await settle(model)
+        _ = try await model.currentPNGData()
         let twoColors = try await model.finalPNGData()
         model.numberOfColors = 4
-        await settle(model)
+        _ = try await model.currentPNGData()
 
         // Act: the save starts encoding 4 colours, and meanwhile it's 2 again
         let save = Task { try await model.finalPNGData() }

@@ -82,7 +82,7 @@ private final class LibraryImage {
 
 actor Quantizer {
 
-    private static let srgb = CGColorSpace(name: CGColorSpace.sRGB)
+    static let srgb = CGColorSpace(name: CGColorSpace.sRGB)
 
     /// The last image quantized, for when only the options change
     private var image: LibraryImage?
@@ -107,22 +107,13 @@ actor Quantizer {
         let height = cgImage.height
         let pixelCount = width * height
 
-        guard let attr = liq_attr_create() else {
-            throw QuantizationError.failedToCreateAttr
-        }
+        let attr = try Self.makeAttributes(for: options)
         defer { liq_attr_destroy(attr) }
-
-        Self.configure(attr, with: options)
 
         let liqImage = try libraryImage(for: cgImage, attributes: attr).handle
         defer { releaseImageWhenIdle() }
 
-        var resultPtr: OpaquePointer?
-        let quantErr = liq_image_quantize(liqImage, attr, &resultPtr)
-        if quantErr == LIQ_ABORTED { throw CancellationError() }
-        guard quantErr == LIQ_OK, let result = resultPtr else {
-            throw QuantizationError.failedToQuantize(quantErr)
-        }
+        let result = try Self.choosePalette(for: liqImage, attributes: attr)
         defer { liq_result_destroy(result) }
 
         liq_set_dithering_level(result, options.dithering ? 1.0 : 0.0)
@@ -191,27 +182,46 @@ actor Quantizer {
 
     /// The palette alone, for pixels in the layout `readStraightRGBA` gives.
     static func makePalette(
-        pixels: UnsafeRawPointer, width: Int, height: Int, options: QuantizationOptions
+        for sample: [UInt32], options: QuantizationOptions
     ) throws -> [IndexedPNGEncoder.PaletteEntry] {
+        let attr = try makeAttributes(for: options)
+        defer { liq_attr_destroy(attr) }
+        return try sample.withUnsafeBufferPointer { pixels in
+            guard let base = pixels.baseAddress,
+                let image = liq_image_create_rgba(attr, base, Int32(pixels.count), 1, 0)
+            else { throw QuantizationError.failedToCreateImage }
+            defer { liq_image_destroy(image) }
+            let result = try choosePalette(for: image, attributes: attr)
+            defer { liq_result_destroy(result) }
+            return try paletteEntries(of: result)
+        }
+    }
+
+    /// For the caller to destroy, like what `choosePalette` returns.
+    private static func makeAttributes(for options: QuantizationOptions) throws -> OpaquePointer {
         guard let attr = liq_attr_create() else {
             throw QuantizationError.failedToCreateAttr
         }
-        defer { liq_attr_destroy(attr) }
-        configure(attr, with: options)
-
-        guard let image = liq_image_create_rgba(attr, pixels, Int32(width), Int32(height), 0) else {
-            throw QuantizationError.failedToCreateImage
+        liq_attr_set_progress_callback(attr, continueUnlessCancelled, nil)
+        liq_set_max_colors(attr, Int32(min(options.numberOfColors, 256)))
+        liq_set_speed(attr, Int32(options.speed))
+        if let target = options.qualityTarget {
+            // Min 0 so quantization never fails outright; max is the target.
+            liq_set_quality(attr, 0, Int32(max(0, min(target, 100))))
         }
-        defer { liq_image_destroy(image) }
+        return attr
+    }
 
-        var resultPtr: OpaquePointer?
-        let error = liq_image_quantize(image, attr, &resultPtr)
+    private static func choosePalette(
+        for image: OpaquePointer, attributes: OpaquePointer
+    ) throws -> OpaquePointer {
+        var result: OpaquePointer?
+        let error = liq_image_quantize(image, attributes, &result)
         if error == LIQ_ABORTED { throw CancellationError() }
-        guard error == LIQ_OK, let result = resultPtr else {
+        guard error == LIQ_OK, let result else {
             throw QuantizationError.failedToQuantize(error)
         }
-        defer { liq_result_destroy(result) }
-        return try paletteEntries(of: result)
+        return result
     }
 
     private static func paletteEntries(of result: OpaquePointer) throws -> [IndexedPNGEncoder.PaletteEntry] {
@@ -268,16 +278,6 @@ actor Quantizer {
         _, _ in Task.isCancelled ? 0 : 1
     }
 
-    private static func configure(_ attr: OpaquePointer, with options: QuantizationOptions) {
-        liq_attr_set_progress_callback(attr, continueUnlessCancelled, nil)
-        liq_set_max_colors(attr, Int32(min(options.numberOfColors, 256)))
-        liq_set_speed(attr, Int32(options.speed))
-        if let target = options.qualityTarget {
-            // Min 0 so quantization never fails outright; max is the target.
-            liq_set_quality(attr, 0, Int32(max(0, min(target, 100))))
-        }
-    }
-
     /// Expands palette + indices into an RGBA CGImage for on-screen display.
     private static func makeDisplayImage(
         palette: [IndexedPNGEncoder.PaletteEntry],
@@ -285,28 +285,30 @@ actor Quantizer {
         width: Int,
         height: Int
     ) -> NSImage? {
-        // Each colour as the four bytes of a pixel
-        let colors = palette.map { color in
-            withUnsafeBytes(of: (color.red, color.green, color.blue, color.alpha)) {
-                $0.loadUnaligned(as: UInt32.self)
+        // Each colour as the four bytes of a pixel. vImage looks up floats, and "It is okay to use
+        // this to convert Planar8 data to other 32 bit types as well" (vImage's Transform.h).
+        var colors = [Float](repeating: 0, count: 256)
+        for (index, color) in palette.enumerated() {
+            colors[index] = withUnsafeBytes(of: (color.red, color.green, color.blue, color.alpha)) {
+                $0.loadUnaligned(as: Float.self)
             }
         }
-        let pieceSize = 1 << 18
-        let pieceCount = (indices.count + pieceSize - 1) / pieceSize
         var outputPixels = Data(count: indices.count * 4)
-        outputPixels.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
-            // Each iteration writes only its own pixels.
-            nonisolated(unsafe) let pixels = bytes.bindMemory(to: UInt32.self)
-            DispatchQueue.concurrentPerform(iterations: pieceCount) { piece in
-                let start = piece * pieceSize
-                for i in start..<min(start + pieceSize, indices.count) {
-                    pixels[i] = colors[Int(indices[i])]
-                }
+        let error = indices.withUnsafeBytes { (indices: UnsafeRawBufferPointer) in
+            outputPixels.withUnsafeMutableBytes { (pixels: UnsafeMutableRawBufferPointer) in
+                let (height, columns) = (vImagePixelCount(height), vImagePixelCount(width))
+                var source = vImage_Buffer(
+                    data: UnsafeMutableRawPointer(mutating: indices.baseAddress),
+                    height: height, width: columns, rowBytes: width)
+                var destination = vImage_Buffer(
+                    data: pixels.baseAddress, height: height, width: columns, rowBytes: width * 4)
+                return vImageLookupTable_Planar8toPlanarF(
+                    &source, &destination, colors, vImage_Flags(kvImageNoFlags))
             }
         }
 
-        // sRGB, like the palette it shows, so the preview matches the saved file.
-        guard let srgb,
+        // sRGB, like the palette it shows, so the screen matches the saved file.
+        guard error == kvImageNoError, let srgb,
             let dataProvider = CGDataProvider(data: outputPixels as CFData),
             let outputCGImage = CGImage(
                 width: width,

@@ -174,7 +174,7 @@ struct ImageAlphaDocumentTests {
     @Test func aDragOutDuringAPreviewCarriesTheResultToCome() async throws {
         // Arrange: a preview is up, and its result isn't in
         let document = try open(writeGradientPNG(named: "gradient.png"))
-        let surface = try #require(IOSurface(properties: [.width: 1, .height: 1, .bytesPerElement: 4]))
+        let surface = try makeSurface()
         _ = try await document.model.currentPNGData()
         document.model.drawPreview = { _, _ in surface }
         document.model.numberOfColors = 4
@@ -182,10 +182,27 @@ struct ImageAlphaDocumentTests {
 
         // Act
         let promised = try #require(document.promisedPNG)
-        let data = try await promised.data()
+        let data = try await promised.data.value
 
         // Assert: the finished one, from before the change, has over 100
         #expect(uniqueColors(in: try #require(DecodedImage(pngData: data)).rgba).count <= 4)
+    }
+
+    @Test func aDragOutDoesNotKeepAClosedDocumentInMemory() async throws {
+        // Arrange: the pasteboard keeps what was dragged until the next drag
+        var document: ImageAlphaDocument? = try open(writeGradientPNG(named: "gradient.png"))
+        weak let model = document?.model
+        _ = try await model?.finalPNGData()
+        let promised = try #require(document?.promisedPNG)
+
+        // Act
+        document = nil
+        // Work the model had under way can hold it a moment longer.
+        for _ in 0..<1000 where model != nil { await Task.yield() }
+
+        // Assert
+        #expect(model == nil)
+        #expect(try await !promised.data.value.isEmpty)
     }
 
     // MARK: - Dropping

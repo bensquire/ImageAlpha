@@ -1,11 +1,10 @@
 use crate::hist::{HistItem, HistogramInternal};
 use crate::pal::{f_pixel, PalF, PalLen, PalPop, ARGBF};
 use crate::quant::quality_to_mse;
-use crate::{Error, OrdFloat};
+use crate::OrdFloat;
 use core::cmp::Reverse;
 use rayon::prelude::*;
 use rgb::prelude::*;
-
 
 /// Enough colors to be worth handing to another core
 const COLORS_PER_TASK: usize = 4096;
@@ -24,7 +23,6 @@ struct MBox<'hist> {
     split: Option<Box<Split>>,
 }
 
-#[derive(Clone)]
 struct BoxStats {
     /// Center color selected to represent the colors
     pub avg_color: f_pixel,
@@ -81,7 +79,8 @@ impl<'hist> MBox<'hist> {
 
     pub fn compute_total_error(&mut self) -> f64 {
         let avg = self.stats.avg_color;
-        let e = self.colors.iter().map(move |a| f64::from(avg.diff(&a.color)) * f64::from(a.perceptual_weight)).sum::<f64>();
+        let colors = self.split.as_ref().map_or(&*self.colors, |split| &split.colors_before);
+        let e = colors.iter().map(move |a| f64::from(avg.diff(&a.color)) * f64::from(a.perceptual_weight)).sum::<f64>();
         self.stats.total_error = Some(e);
         e
     }
@@ -164,7 +163,6 @@ impl<'hist> MBox<'hist> {
         ]
     }
 }
-
 
 /// LLVM 21 can't reliably optimize out bounds checks - it keeps forgetting the known range
 /// of values at any non-trivial if/else.
@@ -257,7 +255,7 @@ impl<'hist> MedianCutter<'hist> {
         true
     }
 
-    pub fn new(hist: &'hist mut HistogramInternal, target_colors: PalLen) -> Result<Self, Error> {
+    pub fn new(hist: &'hist mut HistogramInternal, target_colors: PalLen) -> Self {
         let hist_total_perceptual_weight = hist.total_perceptual_weight;
 
         debug_assert!(hist.clusters[0].begin == 0);
@@ -284,11 +282,7 @@ impl<'hist> MedianCutter<'hist> {
         }
         let boxes = clusters.into_par_iter().with_max_len(1).map(MBox::new).collect();
 
-        Ok(Self {
-            boxes,
-            hist_total_perceptual_weight,
-            target_colors,
-        })
+        Self { boxes, hist_total_perceptual_weight, target_colors }
     }
 
     fn into_palette(mut self) -> PalF {
@@ -362,8 +356,8 @@ impl<'hist> MedianCutter<'hist> {
 }
 
 #[inline(never)]
-pub(crate) fn mediancut(hist: &mut HistogramInternal, target_colors: PalLen, target_mse: f64, max_mse_per_color: f64) -> Result<PalF, Error> {
-    Ok(MedianCutter::new(hist, target_colors)?.cut(target_mse, max_mse_per_color))
+pub(crate) fn mediancut(hist: &mut HistogramInternal, target_colors: PalLen, target_mse: f64, max_mse_per_color: f64) -> PalF {
+    MedianCutter::new(hist, target_colors).cut(target_mse, max_mse_per_color)
 }
 
 /// The average, and the sum of the weights
@@ -383,8 +377,8 @@ fn weighed_average_color(hist: &[HistItem]) -> (f_pixel, f64) {
     (t, precise_sum)
 }
 
-#[test]
-fn splitting_ahead_makes_the_same_palette_as_one_at_a_time() {
+#[cfg(test)]
+fn skewed_histogram() -> HistogramInternal {
     use crate::{Attributes, Histogram, HistogramEntry, RGBA};
     let mut attributes = Attributes::new();
     attributes.set_speed(1).unwrap();
@@ -396,12 +390,17 @@ fn splitting_ahead_makes_the_same_palette_as_one_at_a_time() {
         HistogramEntry { color: RGBA::new(skewed(r), skewed(g), skewed(b), 255), count: u32::from(count) + 1 }
     }).collect();
     histogram.add_colors(&entries, 0.).unwrap();
-    let histogram = histogram.finalize_builder(0.45455).unwrap();
+    histogram.finalize_builder(0.45455).unwrap()
+}
+
+#[test]
+fn splitting_ahead_makes_the_same_palette_as_one_at_a_time() {
+    let histogram = skewed_histogram();
 
     for target_colors in [2, 3, 10, 100, 256] {
         let (mut ahead, mut one_at_a_time) = (histogram.clone(), histogram.clone());
         let max_mse = quality_to_mse(20);
-        let mut cutter = MedianCutter::new(&mut one_at_a_time, target_colors).unwrap();
+        let mut cutter = MedianCutter::new(&mut one_at_a_time, target_colors);
         while cutter.boxes.len() < target_colors as usize {
             let fraction_done = cutter.boxes.len() as f64 / f64::from(target_colors);
             let best = cutter.best_splittable_box((fraction_done * 16.).mul_add(max_mse, max_mse)).unwrap();
@@ -410,11 +409,22 @@ fn splitting_ahead_makes_the_same_palette_as_one_at_a_time() {
         }
         let expected = cutter.into_palette();
 
-        let palette = mediancut(&mut ahead, target_colors, 0., 0.).unwrap();
+        let palette = mediancut(&mut ahead, target_colors, 0., 0.);
 
         assert_eq!(palette.as_slice(), expected.as_slice(), "{target_colors} colors");
         // later steps add the colors up in this order
         let order = |histogram: &HistogramInternal| histogram.items.iter().map(|item| item.color).collect::<Vec<_>>();
         assert_eq!(order(&ahead), order(&one_at_a_time), "{target_colors} colors");
     }
+}
+
+#[test]
+fn a_box_split_ahead_has_the_same_total_error() {
+    let mut histogram = skewed_histogram();
+    let mut mbox = MBox::new(&mut histogram.items);
+    let expected = mbox.compute_total_error();
+
+    mbox.split_ahead();
+
+    assert_eq!(mbox.compute_total_error(), expected);
 }

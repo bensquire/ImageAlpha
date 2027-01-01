@@ -224,7 +224,6 @@ impl FourEntries {
 
     /// The nearest of them with its `f_pixel::diff`, if that's smaller than the one given. Then how many
     /// have the smaller of the two. Dithering waits for the first before the next pixel, but not for the count.
-    #[cfg(target_arch = "aarch64")]
     #[inline(always)]
     fn nearer_than(&self, limit: f32, px: &f_pixel) -> (Option<(PalIndex, f32)>, u32) {
         use core::arch::aarch64::*;
@@ -246,14 +245,6 @@ impl FourEntries {
             let index = self.index[(is_smallest.trailing_zeros() / 16) as usize % 4];
             (Some((index, smallest)), count(smallest))
         }
-    }
-
-    #[cfg(not(target_arch = "aarch64"))]
-    fn nearer_than(&self, limit: f32, px: &f_pixel) -> (Option<(PalIndex, f32)>, u32) {
-        let diffs = [0, 1, 2, 3].map(|i| px.diff(&f_pixel(rgb::Argb { a: self.a[i], r: self.r[i], g: self.g[i], b: self.b[i] })));
-        let nearer = (0..4).map(|i| (self.index[i], diffs[i])).filter(|&(_, diff)| diff < limit).min_by(|a, b| a.1.total_cmp(&b.1));
-        let smallest = nearer.map_or(limit, |(_, diff)| diff);
-        (nearer, diffs.iter().filter(|&&diff| diff == smallest).count() as u32)
     }
 }
 

@@ -2,12 +2,11 @@ use crate::error::Error;
 use crate::image::Image;
 use crate::kmeans::Kmeans;
 use crate::nearest::Nearest;
-use crate::pal::{f_pixel, PalF, PalIndexRemap, Palette};
+use crate::pal::{f_pixel, PalF, PalIndex, Palette};
 use crate::rows::{DynamicRows, TempRow};
 use crate::seacow::{RowBitmap, RowBitmapMut};
 use core::mem::MaybeUninit;
 use rayon::prelude::*;
-
 
 #[repr(u8)]
 #[derive(Eq, PartialEq, Clone, Copy)]
@@ -28,23 +27,19 @@ pub(crate) struct Remapped {
 const ROWS_PER_TASK: usize = 32;
 
 #[inline(never)]
-pub(crate) fn remap_to_palette<'x, 'b: 'x>(px: &DynamicRows, background: Option<&Image<'_>>, importance_map: Option<&[u8]>, output_pixels: &'x mut RowBitmapMut<'b, MaybeUninit<PalIndexRemap>>, palette: &mut PalF) -> Result<(f64, RowBitmap<'x, PalIndexRemap>), Error> {
+pub(crate) fn remap_to_palette<'x, 'b: 'x>(px: &DynamicRows, background: Option<&Image<'_>>, importance_map: Option<&[u8]>, output_pixels: &'x mut RowBitmapMut<'b, MaybeUninit<PalIndex>>, palette: &mut PalF) -> Result<(f64, RowBitmap<'x, PalIndex>), Error> {
     let width = px.width as usize;
     let n = Nearest::for_lookups(palette, width * px.height as usize)?;
     let colors = palette.as_slice();
-    let palette_len = colors.len();
-    if palette_len > PalIndexRemap::MAX as usize + 1 {
-        return Err(Error::Unsupported);
-    }
 
     let (background, transparent_index) = background.map(|background| {
-        (Some(&background.px), n.search(&f_pixel::default(), 0).0 as PalIndexRemap)
+        (Some(&background.px), n.search(&f_pixel::default(), 0).0)
     })
     .filter(|&(_, transparent_index)| colors[usize::from(transparent_index)].is_fully_transparent())
     .unwrap_or((None, 0));
 
     let (mut kmeans, remapping_error) = output_pixels.chunks(ROWS_PER_TASK).collect::<Vec<_>>().into_par_iter().enumerate().map(|(task, mut output_rows)| {
-        let mut kmeans = Kmeans::new(palette_len)?;
+        let mut kmeans = Kmeans::new(colors.len())?;
         let (mut temp_row, mut temp_row_bg) = (TempRow::new(width)?, TempRow::new(width)?);
         let mut remapping_error = 0.;
         for (row, output_pixels_row) in output_rows.rows_mut().enumerate() {
@@ -55,8 +50,7 @@ pub(crate) fn remap_to_palette<'x, 'b: 'x>(px: &DynamicRows, background: Option<
 
             let mut last_match = 0;
             for (col, (inp, out)) in row_pixels.iter().zip(output_pixels_row).enumerate() {
-                let (matched, diff) = n.search(inp, last_match as _);
-                let matched = matched as PalIndexRemap;
+                let (matched, diff) = n.search(inp, last_match);
                 last_match = matched;
                 if let Some(bg) = bg_pixels.get(col) {
                     let bg_diff = bg.diff(inp);
@@ -69,7 +63,7 @@ pub(crate) fn remap_to_palette<'x, 'b: 'x>(px: &DynamicRows, background: Option<
                 remapping_error += f64::from(diff);
                 out.write(matched);
                 let importance = f32::from(importance_map.get(col).copied().unwrap_or(1));
-                kmeans.update_color(*inp, importance, matched as _);
+                kmeans.update_color(*inp, importance, matched);
             }
         }
         Ok((kmeans, remapping_error))
@@ -79,7 +73,7 @@ pub(crate) fn remap_to_palette<'x, 'b: 'x>(px: &DynamicRows, background: Option<
     .ok_or(Error::ValueOutOfRange)?;
 
     if background.is_some() {
-        kmeans.update_color(f_pixel::default(), 1., transparent_index as _);
+        kmeans.update_color(f_pixel::default(), 1., transparent_index);
     }
     kmeans.finalize(palette);
 

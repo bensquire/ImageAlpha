@@ -31,7 +31,8 @@ Here it's always zero.
 - **Counting colours, edge maps and blur** (`hist.rs`, `image.rs`, `blur.rs`)
   use all cores.
 - **An image can be quantized again** and its counted colours and edge maps are
-  kept for it, so only the first palette pays for them.
+  kept for it, so only the first palette pays for them. The maps used to be
+  written over the user's own importance map.
 - **The image isn't copied as floats** (`rows.rs`), which took 192 MB at 12 MP.
   Rows are converted as they're needed.
 - **Sums are added up in the same order** whatever the number of cores, so the

@@ -4,7 +4,6 @@ use crate::seacow::{Pointer, SeaCow};
 use core::mem::MaybeUninit;
 use core::slice;
 
-
 pub(crate) type RowCallback<'a> = dyn Fn(&mut [MaybeUninit<RGBA>], usize) + Send + Sync + 'a;
 
 pub(crate) enum PixelsSource<'pixels, 'rows> {
@@ -83,7 +82,7 @@ pub(crate) struct TempRow {
 
 impl TempRow {
     pub fn new(width: usize) -> Result<Self, Error> {
-        Ok(Self { rgba: temp_buf(width)?, f: vec![f_pixel::default(); width].into() })
+        Ok(Self { rgba: temp_buf(width)?, f: try_default_vec(width)?.into() })
     }
 
     /// The last row that `row_f` converted
@@ -166,6 +165,14 @@ pub(crate) fn temp_buf<T>(len: usize) -> Result<Box<[MaybeUninit<T>]>, Error> {
     v.try_reserve_exact(len)?;
     unsafe { v.set_len(len) };
     Ok(v.into_boxed_slice())
+}
+
+/// Fails if there's no room for it, where `vec!` would abort
+pub(crate) fn try_default_vec<T: Clone + Default>(len: usize) -> Result<Vec<T>, Error> {
+    let mut vec = Vec::new();
+    vec.try_reserve_exact(len)?;
+    vec.resize(len, T::default());
+    Ok(vec)
 }
 
 #[test]

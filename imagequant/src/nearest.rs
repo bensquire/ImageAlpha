@@ -2,7 +2,6 @@ use crate::grid::Grid;
 use crate::pal::{f_pixel, PalF, PalIndex, MAX_COLORS};
 use crate::{Error, OrdFloat};
 
-
 /// With fewer colors than this to look up, a grid takes longer to make than it saves. An image with
 /// 48,000 colors, many of them translucent, took 33 ms with grids for its k-means, and 21 ms without.
 const MIN_LOOKUPS_FOR_GRID: usize = 100_000;
@@ -11,9 +10,6 @@ impl<'pal> Nearest<'pal> {
     /// For looking up about this many colors
     #[inline(never)]
     pub fn for_lookups(palette: &'pal PalF, lookups: usize) -> Result<Self, Error> {
-        if palette.len() > PalIndex::MAX as usize + 1 {
-            return Err(Error::Unsupported);
-        }
         let mut indexes: Vec<_> = (0..palette.len())
             .map(|idx| MapIndex { idx: idx as _ })
             .collect();

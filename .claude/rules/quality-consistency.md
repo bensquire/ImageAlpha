@@ -27,7 +27,7 @@ In tests, the shared helpers are at the top of `IndexedPNGEncoderTests.swift`:
 `DecodedImage`, `makeTestCGImage`, `encodeTruecolorPNG`, `encodeWithImageIO`,
 `makeTemporaryDirectory`, `writeTemporaryFile`, `writePNG`, `writeTestPNG`,
 `makeGradientImage`, `makeNoiseImage`, `SeededNoise`, `writeGradientPNG`,
-`uniqueColors(in:)`. A second
+`makeSurface`, `uniqueColors(in:)`. A second
 spelling of the same thing is a bug waiting for one of them to drift.
 
 **Incorrect (a fresh spelling of an existing helper):**

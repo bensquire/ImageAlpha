@@ -4,7 +4,6 @@ use core::iter;
 use core::ops::{Deref, DerefMut};
 use rgb::prelude::*;
 
-
 /// 8-bit RGBA in sRGB. This is the only color format *publicly* used by the library.
 pub type RGBA = rgb::Rgba<u8>;
 
@@ -177,9 +176,6 @@ impl PalPop {
 }
 
 pub type PalIndex = u8;
-
-/// This could be increased to support > 256 colors in remapping too
-pub type PalIndexRemap = u8;
 pub type PalLen = u16;
 
 pub(crate) const MAX_COLORS: usize = PalIndex::MAX as usize + 1;
@@ -194,7 +190,6 @@ pub(crate) struct PalF {
 impl PalF {
     #[inline]
     pub fn new() -> Self {
-        debug_assert!(PalIndex::MAX as usize + 1 >= MAX_COLORS);
         debug_assert!(PalLen::MAX as usize >= MAX_COLORS);
         Self {
             colors: ArrayVec::default(),

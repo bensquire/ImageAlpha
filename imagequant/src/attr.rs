@@ -5,7 +5,6 @@ use crate::quant::{mse_to_quality, quality_to_mse, QuantizationResult};
 use crate::remap::DitherMapMode;
 use std::sync::Arc;
 
-
 /// The settings that make a difference to which colors an image is found to have, and how many of each
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub(crate) struct CountingOptions {
@@ -88,10 +87,7 @@ impl Attributes {
     pub fn quantize(&self, image: &mut Image<'_>) -> Result<QuantizationResult, Error> {
         // from another palette
         image.dither_map = None;
-        let mut hist = image.take_counted(self)?;
-        let result = hist.quantize_internal(self, false);
-        image.keep_counted(self, hist);
-        result
+        QuantizationResult::new(self, image.counted(self)?, false)
     }
 
     pub(crate) fn counting_options(&self) -> CountingOptions {

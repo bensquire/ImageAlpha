@@ -1,7 +1,6 @@
 use core::mem::{self, MaybeUninit};
 use core::slice;
 
-
 #[cfg(feature = "_internal_c_ffi")]
 use core::ffi::c_void;
 
@@ -178,7 +177,7 @@ impl<'a, T: Sync + Send + Copy + 'static> RowBitmapMut<'a, T> {
         }
     }
 
-    pub fn rows_mut(&mut self) -> impl Iterator<Item = &mut [T]> + Send {
+    pub fn rows_mut(&mut self) -> impl Iterator<Item = &mut [T]> {
         let width = self.width;
         self.rows.borrow_mut().iter().map(move |row| {
             unsafe { slice::from_raw_parts_mut(row.0, width) }

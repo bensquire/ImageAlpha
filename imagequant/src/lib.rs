@@ -1,8 +1,6 @@
 //! <https://pngquant.org/lib/>
 //!
 //! Converts RGBA images to 8-bit with alpha channel.
-//!
-//! See `examples/` directory for example code.
 #![doc(html_logo_url = "https://pngquant.org/pngquant-logo.png")]
 #![deny(missing_docs)]
 #![allow(clippy::bool_to_int_with_if)]

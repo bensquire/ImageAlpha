@@ -9,10 +9,7 @@ use core::hash::Hash;
 use core::ops::Range;
 use rayon::prelude::*;
 
-
-
 use std::collections::{HashMap, HashSet};
-
 
 /// Number of pixels in a given color for [`Histogram::add_colors()`]
 ///
@@ -106,8 +103,8 @@ impl Histogram {
     pub fn add_image(&mut self, attr: &Attributes, image: &mut Image) -> Result<(), Error> {
         let width = image.width();
         let height = image.height();
-        if image.importance_map.is_none() && attr.use_contrast_maps {
-            image.contrast_maps()?;
+        if attr.use_contrast_maps && image.importance(false).is_none() {
+            image.make_contrast_maps()?;
         }
 
         self.gamma = image.gamma();
@@ -119,7 +116,7 @@ impl Histogram {
         }
 
         if attr.progress(f32::from(attr.progress_stage1) * 0.40) {
-            return Err(Aborted); // bow can free the RGBA source if copy has been made in f_pixels
+            return Err(Aborted);
         }
 
         let posterize_bits = attr.posterize_bits();
@@ -127,7 +124,7 @@ impl Histogram {
         let estimated_colors = (surface_area / (posterize_bits as usize + if surface_area > 512 * 512 { 7 } else { 5 })).min(250_000);
         self.reserve(estimated_colors);
 
-        self.add_pixel_rows(&image.px, image.importance_map.as_deref(), posterize_bits)?;
+        self.add_pixel_rows(&image.px, image.importance(attr.use_contrast_maps), posterize_bits)?;
 
         Ok(())
     }
@@ -184,11 +181,12 @@ impl Histogram {
     /// If you're generating palette for only one image, it's better not to use the `Histogram`.
     #[inline]
     pub fn quantize(&mut self, attr: &Attributes) -> Result<QuantizationResult, Error> {
-        self.quantize_internal(attr, true)
+        let colors = self.finalize(attr)?;
+        QuantizationResult::new(attr, colors, true)
     }
 
     #[inline(never)]
-    pub(crate) fn quantize_internal(&mut self, attr: &Attributes, freeze_result_colors: bool) -> Result<QuantizationResult, Error> {
+    pub(crate) fn finalize(&mut self, attr: &Attributes) -> Result<HistogramInternal, Error> {
         if self.hashmap.is_empty() && self.fixed_colors.is_empty() {
             return Err(Unsupported);
         }
@@ -202,8 +200,7 @@ impl Histogram {
         let hist = self.finalize_builder(gamma).map_err(|_| OutOfMemory)?;
 
         attr.verbose_print(format!("  made histogram...{} colors found", hist.items.len()));
-
-        QuantizationResult::new(attr, hist, freeze_result_colors, gamma)
+        Ok(hist)
     }
 
     #[inline(always)]
@@ -279,11 +276,7 @@ impl Histogram {
         // Fixed colors will be put into normal hashmap, but with very high weight,
         // and temporarily 0 means this fixed max weight
         for &HashColor { rgba, .. } in &self.fixed_colors {
-            let px_int = if rgba.a != 0 {
-                unsafe { RGBAInt { rgba }.int }
-            } else { 0 };
-
-            self.hashmap.insert(px_int, (0, rgba));
+            self.hashmap.insert(color_key(rgba, u32::MAX), (0, rgba));
         }
 
         let mut temp = Vec::new();
@@ -346,7 +339,7 @@ impl Histogram {
         fixed_colors.sort_by_key(|c| c.index); // original order
         let fixed_colors = fixed_colors.iter().map(|c| f_pixel::from_rgba(&lut, c.rgba)).collect();
 
-        Ok(HistogramInternal { items, total_perceptual_weight, clusters, fixed_colors })
+        Ok(HistogramInternal { items, total_perceptual_weight, clusters, fixed_colors, gamma })
     }
 }
 
@@ -418,8 +411,9 @@ union RGBAInt {
 /// Clusters form initial boxes for quantization, to ensure extreme colors are better represented
 pub const LIQ_MAXCLUSTER: usize = 16;
 
-#[cfg_attr(test, derive(Clone))]
+#[derive(Clone)]
 pub(crate) struct HistogramInternal {
+    pub gamma: f64,
     pub items: Box<[HistItem]>,
     pub total_perceptual_weight: f64,
     pub clusters: [Cluster; LIQ_MAXCLUSTER],

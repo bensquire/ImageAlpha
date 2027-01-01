@@ -114,7 +114,7 @@ struct ImageCanvasNSViewTests {
         let view = try makeViewShowingImage()
         view.displayImage = try makeImage(width: 100, height: 100)
         let result = view.imageLayer.contents as AnyObject
-        let preview = try #require(IOSurface(properties: [.width: 1, .height: 1, .bytesPerElement: 4]))
+        let preview = try makeSurface()
 
         // Act
         view.preview = preview
@@ -129,7 +129,7 @@ struct ImageCanvasNSViewTests {
     @Test func theOriginalShowsOverThePreview() throws {
         // Arrange
         let view = try makeViewShowingImage()
-        view.preview = try #require(IOSurface(properties: [.width: 1, .height: 1, .bytesPerElement: 4]))
+        view.preview = try makeSurface()
 
         // Act
         view.showOriginal = true
@@ -344,9 +344,9 @@ struct ImageCanvasNSViewTests {
     @Test func filePromiseWritesTheDataCapturedAtDragStart() async throws {
         // Arrange
         let view = ImageCanvasNSView(frame: .zero)
-        view.dragOutProvider = { PromisedPNG(data: { Data([9, 9]) }, fileName: "later.png") }
+        view.dragOutProvider = { PromisedPNG(data: Task { Data([9, 9]) }, fileName: "later.png") }
         let provider = promise(of: .png, from: view)
-        provider.userInfo = PromisedPNG(data: { Data([1, 2, 3]) }, fileName: "dice-quantized.png")
+        provider.userInfo = PromisedPNG(data: Task { Data([1, 2, 3]) }, fileName: "dice-quantized.png")
         let url = try makeTemporaryDirectory().appendingPathComponent("dragged.png")
 
         // Act
@@ -360,9 +360,9 @@ struct ImageCanvasNSViewTests {
     @Test func filePromiseIsNamedWhenTheDragStarts() {
         // Arrange: the name captured at drag start, not the one the provider would give now
         let view = ImageCanvasNSView(frame: .zero)
-        view.dragOutProvider = { PromisedPNG(data: { Data([9, 9]) }, fileName: "later.png") }
+        view.dragOutProvider = { PromisedPNG(data: Task { Data([9, 9]) }, fileName: "later.png") }
         let provider = promise(of: .png, from: view)
-        provider.userInfo = PromisedPNG(data: { Data([1, 2, 3]) }, fileName: "dice-quantized.png")
+        provider.userInfo = PromisedPNG(data: Task { Data([1, 2, 3]) }, fileName: "dice-quantized.png")
 
         // Act
         let name = view.filePromiseProvider(provider, fileNameForType: UTType.png.identifier)
@@ -375,7 +375,7 @@ struct ImageCanvasNSViewTests {
         // Arrange
         let view = ImageCanvasNSView(frame: .zero)
         let provider = promise(of: .png, from: view)
-        provider.userInfo = PromisedPNG(data: { Data([1, 2, 3]) }, fileName: "dice-quantized.png")
+        provider.userInfo = PromisedPNG(data: Task { Data([1, 2, 3]) }, fileName: "dice-quantized.png")
         let url = try writeTemporaryFile(named: "dice-quantized.png", contents: Data([7]))
 
         // Act

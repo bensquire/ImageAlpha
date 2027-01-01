@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import IOSurface
 import ImageIO
 import Testing
 import UniformTypeIdentifiers
@@ -53,6 +54,11 @@ func makeTestCGImage(
             space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
             provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
         ))
+}
+
+/// Stands in for a preview, where only which surface it is matters.
+func makeSurface() throws -> IOSurface {
+    try #require(IOSurface(properties: [.width: 1, .height: 1, .bytesPerElement: 4]))
 }
 
 /// A width×height gradient with far more unique colors than any palette

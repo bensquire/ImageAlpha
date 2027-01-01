@@ -3,7 +3,6 @@
 #![allow(missing_docs)]
 #![allow(clippy::missing_safety_doc)]
 
-
 use crate::pal::Palette;
 use crate::rows::RowCallback;
 use crate::seacow::{Pointer, RowBitmapMut, SeaCow};

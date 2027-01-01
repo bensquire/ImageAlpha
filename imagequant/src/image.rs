@@ -1,15 +1,14 @@
 use crate::attr::{Attributes, CountingOptions};
 use crate::blur::{liq_blur, liq_max3, liq_min3, ROWS_PER_TASK};
 use crate::error::*;
-use crate::hist::Histogram;
-use crate::pal::{f_pixel, PalF, PalIndexRemap, MAX_COLORS, RGBA};
-use crate::rows::{DynamicRows, PixelsSource, TempRow};
+use crate::hist::{Histogram, HistogramInternal};
+use crate::pal::{f_pixel, PalF, PalIndex, MAX_COLORS, RGBA};
+use crate::rows::{try_default_vec, DynamicRows, PixelsSource, TempRow};
 use crate::seacow::{RowBitmap, SeaCow};
 use crate::PushInCapacity;
 use rgb::prelude::*;
 use core::mem::{self, MaybeUninit};
 use rayon::prelude::*;
-
 
 /// Images larger than this get no contrast maps
 const MAX_CONTRAST_MAP_PIXELS: usize = (1 << 26) / 3;
@@ -22,16 +21,24 @@ const MAX_CONTRAST_MAP_PIXELS: usize = (1 << 26) / 3;
 #[derive(Clone)]
 pub struct Image<'pixels> {
     pub(crate) px: DynamicRows<'pixels, 'pixels>,
-    pub(crate) importance_map: Option<Box<[u8]>>,
-    pub(crate) edges: Option<Box<[u8]>>,
+    /// The user's own
+    importance_map: Option<Box<[u8]>>,
+    /// Made from nothing but the pixels, so they're good for any settings
+    contrast_maps: Option<ContrastMaps>,
     pub(crate) dither_map: Option<Box<[u8]>>,
     pub(crate) background: Option<Box<Image<'pixels>>>,
     pub(crate) fixed_colors: Vec<RGBA>,
     /// The colors counted by the last `quantize()`. They don't depend on the number of colors
     /// or the quality asked for, so trying others can start from here.
-    pub(crate) counted: Option<(CountingOptions, Histogram)>,
-    /// `importance_map` and `edges` are from `contrast_maps()`, not the user
-    has_contrast_maps: bool,
+    counted: Option<Box<(CountingOptions, HistogramInternal)>>,
+}
+
+#[derive(Clone)]
+struct ContrastMaps {
+    /// Approximation of areas with high-frequency noise, except straight edges. 1=flat, 0=noisy.
+    importance: Box<[u8]>,
+    /// Noise map including all edges
+    edges: Box<[u8]>,
 }
 
 impl<'pixels> Image<'pixels> {
@@ -103,12 +110,11 @@ impl<'pixels> Image<'pixels> {
                 if gamma > 0. { gamma } else { 0.45455 },
             ),
             importance_map: None,
-            edges: None,
+            contrast_maps: None,
             dither_map: None,
             background: None,
             fixed_colors: Vec::new(),
             counted: None,
-            has_contrast_maps: false,
         })
     }
 
@@ -123,13 +129,11 @@ impl<'pixels> Image<'pixels> {
         true
     }
 
-    pub(crate) fn update_dither_map(&mut self, remapped_image: &RowBitmap<'_, PalIndexRemap>, palette: &PalF, uses_background: bool) -> Result<(), Error> {
-        if self.edges.is_none() {
-            self.contrast_maps()?;
-        }
-        let Some(edges) = self.edges.as_ref() else { return Ok(()) };
+    pub(crate) fn update_dither_map(&mut self, remapped_image: &RowBitmap<'_, PalIndex>, palette: &PalF, uses_background: bool) -> Result<(), Error> {
+        self.make_contrast_maps()?;
+        let Some(edges) = self.edges() else { return Ok(()) };
         // the edges are kept for the next palette
-        let mut dither_map = edges.clone();
+        let mut dither_map: Box<[u8]> = edges.into();
         let colors = palette.as_slice();
 
         let width = self.width();
@@ -146,7 +150,7 @@ impl<'pixels> Image<'pixels> {
                     continue;
                 }
                 if px != lastpixel || col == width - 1 {
-                    let same = |row: Option<&[PalIndexRemap]>| row.map_or(0, |row| row[lastcol..col].iter().filter(|&&px| px == lastpixel).count());
+                    let same = |row: Option<&[PalIndex]>| row.map_or(0, |row| row[lastcol..col].iter().filter(|&&px| px == lastpixel).count());
                     let neighbor_count = 10 * (col - lastcol) + 15 * (same(prev_row) + same(next_row));
                     for edge in &mut edges[lastcol..=col] {
                         *edge = (f32::from(u16::from(*edge) + 128)
@@ -163,29 +167,27 @@ impl<'pixels> Image<'pixels> {
         Ok(())
     }
 
-    /// Counts the image's colors, or finds them counted already by an earlier call with the same options.
-    /// Put them back with `keep_counted`.
-    pub(crate) fn take_counted(&mut self, attr: &Attributes) -> Result<Histogram, Error> {
+    /// Counts the image's colors, unless an earlier call with the same options has.
+    pub(crate) fn counted(&mut self, attr: &Attributes) -> Result<HistogramInternal, Error> {
         let options = attr.counting_options();
-        match self.counted.take() {
-            Some((counted_with, histogram)) if counted_with == options => return Ok(histogram),
-            Some(_) if self.has_contrast_maps => {
-                self.importance_map = None;
-                self.edges = None;
-                self.has_contrast_maps = false;
-            },
-            _ => {},
+        if let Some(counted) = self.counted.as_ref().filter(|counted| counted.0 == options) {
+            return Ok(counted.1.clone());
         }
         let mut histogram = Histogram::new(attr);
         histogram.add_image(attr, self)?;
-        Ok(histogram)
+        let colors = histogram.finalize(attr)?;
+        self.counted = Some(Box::new((options, colors.clone())));
+        Ok(colors)
     }
 
-    pub(crate) fn keep_counted(&mut self, attr: &Attributes, histogram: Histogram) {
-        // Making a palette puts fixed colors in with the counted ones, which can change their order.
-        if self.fixed_colors.is_empty() {
-            self.counted = Some((attr.counting_options(), histogram));
-        }
+    /// The user's map, or else the one made from the pixels, if these settings use it
+    pub(crate) fn importance(&self, use_contrast_maps: bool) -> Option<&[u8]> {
+        let from_pixels = self.contrast_maps.as_ref().filter(|_| use_contrast_maps);
+        self.importance_map.as_deref().or(from_pixels.map(|maps| &*maps.importance))
+    }
+
+    pub(crate) fn edges(&self) -> Option<&[u8]> {
+        self.contrast_maps.as_ref().map(|maps| &*maps.edges)
     }
 
     /// Set which pixels are more important (and more likely to get a palette entry)
@@ -197,7 +199,6 @@ impl<'pixels> Image<'pixels> {
             return Err(BufferTooSmall);
         }
         self.importance_map = Some(map);
-        self.has_contrast_maps = false;
         self.counted = None;
         Ok(())
     }
@@ -252,18 +253,20 @@ impl<'pixels> Image<'pixels> {
         if self.px.gamma > 0. { Some(self.px.gamma) } else { None }
     }
 
-    /// Builds two maps:
-    ///    `importance_map` - approximation of areas with high-frequency noise, except straight edges. 1=flat, 0=noisy.
-    ///    edges - noise map including all edges
-    pub(crate) fn contrast_maps(&mut self) -> Result<(), Error> {
+    pub(crate) fn make_contrast_maps(&mut self) -> Result<(), Error> {
+        if self.contrast_maps.is_some() {
+            return Ok(());
+        }
         let width = self.width();
         let height = self.height();
         if width < 4 || height < 4 || width * height > MAX_CONTRAST_MAP_PIXELS {
             return Ok(()); // shrug
         }
-        let mut noise_map = try_zero_vec(width * height)?.into_boxed_slice();
-        let mut edges_map = try_zero_vec(width * height)?.into_boxed_slice();
-        let (noise, edges) = (&mut noise_map[..], &mut edges_map[..]);
+        let mut maps = ContrastMaps {
+            importance: try_default_vec(width * height)?.into(),
+            edges: try_default_vec(width * height)?.into(),
+        };
+        let (noise, edges) = (&mut maps.importance[..], &mut maps.edges[..]);
 
         let px = &self.px;
         noise.par_chunks_mut(width * ROWS_PER_TASK).zip(edges.par_chunks_mut(width * ROWS_PER_TASK)).enumerate().try_for_each(|(task, (noise, edges))| {
@@ -280,7 +283,7 @@ impl<'pixels> Image<'pixels> {
             Ok::<_, Error>(())
         })?;
         // noise areas are shrunk and then expanded to remove thin edges from the map
-        let mut tmp = try_zero_vec(width * height)?;
+        let mut tmp = try_default_vec(width * height)?;
         liq_max3(noise, &mut tmp, width, height);
         liq_max3(&tmp, noise, width, height);
         liq_blur::<3>(noise, &mut tmp, width, height);
@@ -296,11 +299,7 @@ impl<'pixels> Image<'pixels> {
             }
         });
 
-        self.edges = Some(edges_map);
-        if self.importance_map.is_none() {
-            self.importance_map = Some(noise_map);
-            self.has_contrast_maps = true;
-        }
+        self.contrast_maps = Some(maps);
         Ok(())
     }
 
@@ -359,11 +358,4 @@ fn contrast_of_row(prev_row: &[f_pixel], curr_row: &[f_pixel], next_row: &[f_pix
         *noise = z.mul_add(176., 80.) as u8;
         *edges = ((1. - edge) * 256.) as u8;
     }
-}
-
-fn try_zero_vec(len: usize) -> Result<Vec<u8>, Error> {
-    let mut vec = Vec::new();
-    vec.try_reserve_exact(len)?;
-    vec.resize(len, 0);
-    Ok(vec)
 }

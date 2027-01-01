@@ -77,7 +77,7 @@ actor PreviewRenderer {
             let surface = IOSurface(properties: [
                 .width: width, .height: height, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
             ]),
-            let srgb = CGColorSpace(name: CGColorSpace.sRGB)?.copyPropertyList()
+            let srgb = Quantizer.srgb?.copyPropertyList()
         else { return nil }
         surface.setAttachment(srgb, forKey: kIOSurfaceColorSpace as String)
 
@@ -133,10 +133,7 @@ actor PreviewRenderer {
         let sample = (0..<(count / run)).map { pixels[$0 * run + $0 &* 7919 % run] }
         var quick = options
         quick.speed = sampleSpeed
-        return try sample.withUnsafeBytes {
-            guard let base = $0.baseAddress else { throw QuantizationError.failedToGetPixelData }
-            return try Quantizer.makePalette(pixels: base, width: sample.count, height: 1, options: quick)
-        }
+        return try Quantizer.makePalette(for: sample, options: quick)
     }
 
     /// In step with the distance between neighbouring colours, which shrinks
@@ -144,7 +141,7 @@ actor PreviewRenderer {
     /// dice.png and a photo, this looked nearest to the dithered result; with
     /// none, the photo's sky had bands the result doesn't.
     private static func ditherSpread(forPaletteCount count: Int) -> Float {
-        0.16 / Float(cbrt(Double(count)))
+        0.16 / cbrt(Float(count))
     }
 }
 

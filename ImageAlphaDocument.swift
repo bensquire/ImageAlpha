@@ -205,7 +205,7 @@ class ImageAlphaDocument: NSDocument {
 
         let save = Task { @MainActor in
             // Saved files always get the maximum-effort encode, computed on
-            // demand; previews may briefly show the fast encode's larger size.
+            // demand; the status line may briefly show the fast encode's larger size.
             var failure: Error?
             do {
                 dataToSave = try await model.finalPNGData()
@@ -286,9 +286,9 @@ class ImageAlphaDocument: NSDocument {
     var promisedPNG: PromisedPNG? {
         guard let data = model.quantizedPNGData else { return nil }
         let name = (fileURL ?? model.sourceURL)?.lastPathComponent
-        let isCurrent = model.preview == nil
         return PromisedPNG(
-            data: { [model] in isCurrent ? data : try await model.currentPNGData() },
+            data: model.isShowingResult
+                ? Task { data } : Task { [model] in try await model.currentPNGData() },
             fileName: ImageCanvasNSView.dragOutFileName(for: name))
     }
 

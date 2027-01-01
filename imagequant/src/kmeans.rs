@@ -6,7 +6,6 @@ use rayon::prelude::*;
 use rgb::prelude::*;
 use rgb::Argb;
 
-
 /// Enough colors to be worth handing to another core. It's fixed, so that the sums, which depend
 /// on the order of adding, don't depend on the number of cores.
 const COLORS_PER_TASK: usize = 2048;

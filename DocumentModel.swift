@@ -41,6 +41,8 @@ class DocumentModel {
     /// Roughly what the parameters will give, to show until `quantizedImage` is
     /// theirs. Only for showing: saves, copies and drags wait for the result.
     private(set) var preview: IOSurface?
+    /// `quantizedImage` is what's on the screen, rather than a preview over it.
+    var isShowingResult: Bool { preview == nil }
     var compareMode: Bool = false { didSet { if compareMode { showOriginal = false } } }
     /// A quantization is running, or a save is waiting for its data.
     var isBusy: Bool { quantizationTask != nil || isPreparingSave }
@@ -78,7 +80,7 @@ class DocumentModel {
     /// Why the current parameters have no result; nil when they have one.
     @ObservationIgnored private var failure: Error?
     /// Debounced background maximum-effort re-encode of the current result.
-    /// Purely a preview-size nicety: saving calls finalPNGData() directly.
+    /// Only for the size in the status line: saving calls finalPNGData() directly.
     @ObservationIgnored private var refinementTask: Task<Void, Never>?
     /// The file as it was opened. Kept through a save over it, so that 24-bit
     /// still gives back the original.
@@ -228,8 +230,8 @@ class DocumentModel {
         guard previewTask == nil else { return }
         previewTask = Task {
             var drawn: QuantizationOptions?
-            while let cgImage = sourceCGImage, let options = effectiveOptions,
-                options != completedOptions, options != drawn, failure == nil
+            while isWaitingForResult, let cgImage = sourceCGImage, let options = effectiveOptions,
+                options != drawn, !recentResults.contains(where: { $0.options == options })
             {
                 let surface = await drawPreview(cgImage, options)
                 drawn = cgImage === sourceCGImage ? options : nil
@@ -280,7 +282,7 @@ class DocumentModel {
         if result.bitmap != nil {
             refinementTask?.cancel()
             refinementTask = Task { [weak self] in
-                // Let slider scrubbing settle before spending seconds on deflate.
+                // Let slider scrubbing settle before spending up to 0.7 s on deflate.
                 try? await Task.sleep(for: .milliseconds(400))
                 guard !Task.isCancelled else { return }
                 await self?.refineCurrentResult()
@@ -327,12 +329,12 @@ class DocumentModel {
     func finalPNGData() async throws -> Data {
         isPreparingSave = true
         defer { isPreparingSave = false }
-        while parameterTask != nil || quantizationTask != nil || unrefinedIndex != nil {
-            await parameterTask?.value
-            await quantizationTask?.value
+        var data = try await currentPNGData()
+        while unrefinedIndex != nil {
             await refineCurrentResult()
+            data = try await currentPNGData()
         }
-        return try await currentPNGData()
+        return data
     }
 
     /// The PNG for the parameters as they stand, once it's in. Not always the
@@ -360,7 +362,7 @@ class DocumentModel {
         statusMessage = Self.formatStatus(
             // Not known until the result is in; the last one's wouldn't be true
             // of what's on the screen.
-            quantizedSize: preview == nil ? quantizedPNGData.count : nil,
+            quantizedSize: isShowingResult ? quantizedPNGData.count : nil,
             sourceSize: sourceFileData?.count,
             sourceColorCount: sourceColorCount,
             // What the result has, which can be fewer than were asked for.
@@ -391,7 +393,7 @@ class DocumentModel {
             originalParts.append("\(sizeString) bytes")
         }
 
-        guard let quantizedSize else {
+        guard let quantizedSize, sourceColorCount != nil || originalParts.isEmpty else {
             return "Original: \(originalParts.joined(separator: ", ")). Quantized: …"
         }
         let quantizedSizeStr = number(quantizedSize)
@@ -410,14 +412,9 @@ class DocumentModel {
             quantizedParts.append("quality: \(quality)%")
         }
 
-        if sourceColorCount == nil && originalParts.isEmpty {
-            return "Quantized: \(quantizedParts.joined(separator: ", "))."
-        } else if sourceColorCount == nil {
-            return "Original: \(originalParts.joined(separator: ", ")). Quantized: …"
-        } else {
-            return
-                "Original: \(originalParts.joined(separator: ", ")). Quantized: \(quantizedParts.joined(separator: ", "))."
-        }
+        let quantized = "Quantized: \(quantizedParts.joined(separator: ", "))."
+        return originalParts.isEmpty
+            ? quantized : "Original: \(originalParts.joined(separator: ", ")). \(quantized)"
     }
 
     /// The PNG's pHYs chunk; nil when it has none.
@@ -471,7 +468,7 @@ class DocumentModel {
 
     var colorsDisplayString: String {
         if quantizationMode == .quality {
-            if preview == nil, let count = resultStats?.paletteCount { return "\(count)" }
+            if isShowingResult, let count = resultStats?.paletteCount { return "\(count)" }
             return "…"
         }
         if numberOfColors > 256 { return "24-bit" }

@@ -9,10 +9,8 @@ repository = "https://github.com/ImageOptim/libimagequant"
 documentation = "https://docs.rs/imagequant"
 categories = ["multimedia::images"]
 keywords = ["quantization", "palette", "image", "dither", "quant"]
-include = ["COPYRIGHT", "src/*.rs", "*.h", "README.md", "Cargo.toml"]
-readme = "README.md"
 edition = "2021"
-rust-version = "1.65"
+rust-version = "1.80"
 
 [lib]
 crate-type = ["staticlib", "lib"]
