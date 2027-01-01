@@ -13,13 +13,15 @@ other languages. `Cargo.lock` is ours, since upstream ignores its own.
 ## What's changed
 
 It makes the same palettes and the same pixels, in about half the time. The
-exceptions are ties: where two palette entries are exactly as close to a
-colour, this may pick the other one.
+exception is where the original's own result varies: dithering at speeds 2 to 10
+warms up each part of the image with a guess from memory it hasn't set, and the
+guess decides between two palette entries that are exactly as close to a colour.
+Here it's always zero.
 
 - **Finding the nearest palette entry** (`grid.rs`, new). The colour space is
   cut into cells, each with a list of the few entries that can be nearest to a
   colour in it. The tree in `nearest.rs` is still used when there are fewer than
-  100,000 colours to look up.
+  100,000 colours to look up, and when two entries are exactly as close.
 - **Median cut** (`mediancut.rs`). Boxes that are likely to be split get split
   ahead of their turn, one on each core. A split that turns out not to be wanted
   is undone.

@@ -66,7 +66,7 @@ pub(crate) fn remap_to_palette_floyd(image: &Image, mut output_pixels: RowBitmap
     };
     let rows_per_part = height.div_ceil(num_parts);
     let mut parts = output_pixels.chunks(rows_per_part).enumerate().map(|(i, rows)| {
-        Ok(Part { first_row: i * rows_per_part, rows, errors: dithering.no_errors()?, checkpoints: Vec::new() })
+        Ok(Part { first_row: i * rows_per_part, rows, errors: dithering.no_errors()?, checkpoints: Vec::new(), guesses: Vec::new() })
     }).collect::<Result<Vec<_>, Error>>()?;
 
     if quant.seamless_dithering {
@@ -96,6 +96,8 @@ struct Part<'a> {
     errors: Errors,
     /// What `errors` was along the way
     checkpoints: Vec<Errors>,
+    /// What `rows` was before dithering, if that's where guesses are from
+    guesses: Vec<MaybeUninit<PalIndexRemap>>,
 }
 
 /// For two rows, which take turns in being the one that's dithered and the one after it
@@ -145,8 +147,21 @@ impl Dithering<'_> {
     /// False if the errors got to be the same as they were the last time, so that the rest is too
     fn dither_until_same(&self, part: &mut Part<'_>) -> Result<bool, Error> {
         let len = part.rows.len();
-        let mut temp_rows = TempRows::new(self.px.width as usize)?;
+        let width = self.px.width as usize;
+        let mut temp_rows = TempRows::new(width)?;
+        // the first part is only done once
+        let keeps_guesses = self.guess_from_output && part.first_row > 0;
+        if keeps_guesses {
+            part.guesses.try_reserve_exact(width * len - part.guesses.len())?;
+        }
         for (i, output_row) in part.rows.rows_mut().enumerate() {
+            if keeps_guesses {
+                // Of two palette entries as near as each other, the guess wins, so it has to be the same every time
+                match part.guesses.get(i * width..(i + 1) * width) {
+                    Some(guesses) => output_row.copy_from_slice(guesses),
+                    None => part.guesses.extend_from_slice(output_row),
+                }
+            }
             self.dither_row(part.first_row + i, output_row, &mut part.errors, &mut temp_rows);
             if (i + 1) % ROWS_PER_CHECKPOINT == 0 || i + 1 == len {
                 match part.checkpoints.get_mut(i / ROWS_PER_CHECKPOINT) {

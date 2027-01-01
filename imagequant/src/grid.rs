@@ -130,7 +130,9 @@ impl<'pal> Grid<'pal> {
     }
 
     /// The nearest entry and its difference, unless none is nearer than the one given.
-    /// `None` means to use the tree: there's no list here yet, or the color is far out of range.
+    /// `None` means to use the tree: there's no list here yet, the color is far out of range, or two
+    /// entries are as near as each other. That's about one color in ten million, and which of the two
+    /// the tree finds can't be told from here.
     #[inline(always)]
     pub fn search(&self, px: &f_pixel, mut nearest: PalIndex, mut nearest_diff: f32) -> Option<(PalIndex, f32)> {
         let margin = (self.cells / MARGIN) as f32;
@@ -161,10 +163,17 @@ impl<'pal> Grid<'pal> {
             None if cell.lookups.fetch_add(1, Relaxed) < LOOKUPS_BEFORE_LIST => return None,
             None => cell.entries.get_or_init(|| block.near_cell([r, g, b], slice.alpha, self)),
         };
+        let mut as_near = 0;
         for four in &**entries {
-            if let Some(nearer) = four.nearer_than(nearest_diff, px) {
+            let (nearer, count) = four.nearer_than(nearest_diff, px);
+            if let Some(nearer) = nearer {
                 (nearest, nearest_diff) = nearer;
+                as_near = 0;
             }
+            as_near += count;
+        }
+        if as_near > 1 {
+            return None;
         }
         Some((nearest, nearest_diff))
     }
@@ -213,10 +222,11 @@ impl FourEntries {
         new
     }
 
-    /// The smallest `f_pixel::diff` with any of them, if it's smaller than the one given, and whose it is
+    /// The nearest of them with its `f_pixel::diff`, if that's smaller than the one given. Then how many
+    /// have the smaller of the two. Dithering waits for the first before the next pixel, but not for the count.
     #[cfg(target_arch = "aarch64")]
     #[inline(always)]
-    fn nearer_than(&self, limit: f32, px: &f_pixel) -> Option<(PalIndex, f32)> {
+    fn nearer_than(&self, limit: f32, px: &f_pixel) -> (Option<(PalIndex, f32)>, u32) {
         use core::arch::aarch64::*;
         unsafe {
             let alphas = vsubq_f32(vld1q_f32(self.a.as_ptr()), vdupq_n_f32(px.a));
@@ -227,19 +237,23 @@ impl FourEntries {
             };
             let diffs = vaddq_f32(channel(px.r, &self.r), vaddq_f32(channel(px.g, &self.g), channel(px.b, &self.b)));
             let smallest = vminvq_f32(diffs);
+            let count = |diff: f32| vaddvq_u32(vshrq_n_u32::<31>(vceqq_f32(diffs, vdupq_n_f32(diff))));
             if smallest >= limit {
-                return None;
+                return (None, count(limit));
             }
             // 16 bits for each of the four, all set in those that are the smallest
             let is_smallest = vget_lane_u64::<0>(vreinterpret_u64_u16(vmovn_u32(vceqq_f32(diffs, vdupq_n_f32(smallest)))));
-            Some((self.index[(is_smallest.trailing_zeros() / 16) as usize % 4], smallest))
+            let index = self.index[(is_smallest.trailing_zeros() / 16) as usize % 4];
+            (Some((index, smallest)), count(smallest))
         }
     }
 
     #[cfg(not(target_arch = "aarch64"))]
-    fn nearer_than(&self, limit: f32, px: &f_pixel) -> Option<(PalIndex, f32)> {
-        let diff = |i: usize| px.diff(&f_pixel(rgb::Argb { a: self.a[i], r: self.r[i], g: self.g[i], b: self.b[i] }));
-        (0..4).map(|i| (self.index[i], diff(i))).filter(|&(_, diff)| diff < limit).min_by(|a, b| a.1.total_cmp(&b.1))
+    fn nearer_than(&self, limit: f32, px: &f_pixel) -> (Option<(PalIndex, f32)>, u32) {
+        let diffs = [0, 1, 2, 3].map(|i| px.diff(&f_pixel(rgb::Argb { a: self.a[i], r: self.r[i], g: self.g[i], b: self.b[i] })));
+        let nearer = (0..4).map(|i| (self.index[i], diffs[i])).filter(|&(_, diff)| diff < limit).min_by(|a, b| a.1.total_cmp(&b.1));
+        let smallest = nearer.map_or(limit, |(_, diff)| diff);
+        (nearer, diffs.iter().filter(|&&diff| diff == smallest).count() as u32)
     }
 }
 
@@ -294,6 +308,25 @@ mod tests {
             assert_eq!(search(ARGBF { r: white.r * beyond, ..white.0 }), None);
             assert_eq!(search(ARGBF { g: white.g * beyond, ..white.0 }), None);
             assert_eq!(search(ARGBF { b: white.b * beyond, ..white.0 }), None);
+        }
+    }
+
+    #[test]
+    fn leaves_ties_to_the_tree() {
+        let lut = gamma_lut(0.45455);
+        let color = |r, g| f_pixel::from_rgba(&lut, RGBA::new(r, g, 90, 255));
+        // one ahead of the pair, to have them in the same four, and then one in each of two
+        for entries_before in [1, 3] {
+            let mut palette = PalF::new();
+            for _ in 0..entries_before {
+                palette.push(color(100, 104), PalPop::new(1.));
+            }
+            palette.push(color(100, 100), PalPop::new(1.));
+            palette.push(color(100, 100), PalPop::new(1.));
+            let grid = Grid::new(&palette, 0);
+            let search = |px: f_pixel| (0..=LOOKUPS_BEFORE_LIST).find_map(|_| grid.search(&px, 0, px.diff(&palette.as_slice()[0])));
+
+            assert_eq!(search(color(100, 101)), None);
         }
     }
 }

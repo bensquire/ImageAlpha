@@ -50,6 +50,21 @@ fn on_any_number_of_cores() {
 }
 
 #[test]
+fn on_any_number_of_cores_when_palette_entries_are_as_near_as_each_other() {
+    let pixels = picture();
+    let [one, many] = [1, 7].map(|cores| {
+        rayon::ThreadPoolBuilder::new().num_threads(cores).build().unwrap().install(|| {
+            let mut attributes = attributes(1, 256);
+            // rounds some entries to the same color
+            attributes.set_min_posterization(4).unwrap();
+            quantize(&attributes, &mut attributes.new_image_borrowed(&pixels, WIDTH, HEIGHT, 0.).unwrap(), 1.)
+        })
+    });
+
+    assert!(one == many);
+}
+
+#[test]
 fn from_an_image_that_has_been_used_before() {
     let pixels = picture();
     let new_image = || Attributes::new().new_image_borrowed(&pixels, WIDTH, HEIGHT, 0.).unwrap();
@@ -82,4 +97,46 @@ fn from_an_image_with_colors_added_after_it_was_used() {
 
     assert!(result.0.contains(&color));
     assert!(result == expected);
+}
+
+#[test]
+fn from_an_image_with_its_own_importance_map_that_has_been_used_before() {
+    let pixels = picture();
+    let attributes = attributes(3, 16);
+    let importance: Vec<u8> = (0..pixels.len()).map(|i| (i % 251) as u8).collect();
+    let new_image = || {
+        let mut image = attributes.new_image_borrowed(&pixels, WIDTH, HEIGHT, 0.).unwrap();
+        image.set_importance_map(&importance[..]).unwrap();
+        image
+    };
+    let expected = quantize(&attributes, &mut new_image(), 1.);
+    let mut used = new_image();
+    quantize(&attributes, &mut used, 1.);
+
+    let result = quantize(&attributes, &mut used, 1.);
+
+    assert!(result == expected);
+}
+
+#[test]
+fn from_images_with_fixed_colors_that_have_been_used_before() {
+    // small ones of many sizes, for some to fill the table of counted colors exactly
+    for (width, height) in (1..40).flat_map(|width| [(width, 1), (width, 4)]) {
+        let pixels = &picture()[WIDTH - 50..][..width * height];
+        let attributes = attributes(5, 20);
+        let new_image = || {
+            let mut image = attributes.new_image_borrowed(pixels, width, height, 0.).unwrap();
+            for r in [1, 2] {
+                image.add_fixed_color(RGBA { r, g: 200, b: 100, a: 255 }).unwrap();
+            }
+            image
+        };
+        let expected = quantize(&attributes, &mut new_image(), 0.);
+        let mut used = new_image();
+        quantize(&attributes, &mut used, 0.);
+
+        let result = quantize(&attributes, &mut used, 0.);
+
+        assert!(result == expected, "{width} x {height}");
+    }
 }

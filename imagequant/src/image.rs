@@ -182,7 +182,10 @@ impl<'pixels> Image<'pixels> {
     }
 
     pub(crate) fn keep_counted(&mut self, attr: &Attributes, histogram: Histogram) {
-        self.counted = Some((attr.counting_options(), histogram));
+        // Making a palette puts fixed colors in with the counted ones, which can change their order.
+        if self.fixed_colors.is_empty() {
+            self.counted = Some((attr.counting_options(), histogram));
+        }
     }
 
     /// Set which pixels are more important (and more likely to get a palette entry)
@@ -258,17 +261,9 @@ impl<'pixels> Image<'pixels> {
         if width < 4 || height < 4 || width * height > MAX_CONTRAST_MAP_PIXELS {
             return Ok(()); // shrug
         }
-        self.has_contrast_maps = self.importance_map.is_none();
-
-        let noise = if let Some(n) = self.importance_map.as_deref_mut() { n } else {
-            let vec = try_zero_vec(width * height)?;
-            self.importance_map.get_or_insert_with(move || vec.into_boxed_slice())
-        };
-
-        let edges = if let Some(e) = self.edges.as_mut() { e } else {
-            let vec = try_zero_vec(width * height)?;
-            self.edges.get_or_insert_with(move || vec.into_boxed_slice())
-        };
+        let mut noise_map = try_zero_vec(width * height)?.into_boxed_slice();
+        let mut edges_map = try_zero_vec(width * height)?.into_boxed_slice();
+        let (noise, edges) = (&mut noise_map[..], &mut edges_map[..]);
 
         let px = &self.px;
         noise.par_chunks_mut(width * ROWS_PER_TASK).zip(edges.par_chunks_mut(width * ROWS_PER_TASK)).enumerate().try_for_each(|(task, (noise, edges))| {
@@ -300,6 +295,12 @@ impl<'pixels> Image<'pixels> {
                 *edge = noise.min(*edge);
             }
         });
+
+        self.edges = Some(edges_map);
+        if self.importance_map.is_none() {
+            self.importance_map = Some(noise_map);
+            self.has_contrast_maps = true;
+        }
         Ok(())
     }
 
