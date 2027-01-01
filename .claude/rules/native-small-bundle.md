@@ -3,7 +3,7 @@ title: Small, Because the System Does the Rest
 impact: MEDIUM
 impactDescription: The app is 1.2 MB with libimagequant linked in; growth is a signal the wrong path was taken
 tags: [native, macos, bundle, dependencies, size]
-paths: ["ImageAlpha.xcodeproj/**", "*.xcconfig", "Makefile", "textures/**", "pngquant"]
+paths: ["ImageAlpha.xcodeproj/**", "*.xcconfig", "Makefile", "textures/**", "imagequant/**/Cargo.toml"]
 ---
 
 ## Small, Because the System Does the Rest
@@ -16,7 +16,7 @@ compressor linked in statically, 276 KB of textures, a 76 KB icon, and no
 `Frameworks` folder. There are no Swift package dependencies; vImage, ImageIO
 and Metal are the system's. `release.xcconfig` builds for size (`-Osize`,
 dead-code stripping, stripped symbols, and no coverage counters, which Xcode
-otherwise adds to every build: 130 KB of them), and `make pngquant` builds libimagequant with thin LTO and
+otherwise adds to every build: 130 KB of them), and `imagequant/Cargo.toml` builds libimagequant with thin LTO and
 one codegen unit.
 
 That size is a consequence of using the system's features and a check on

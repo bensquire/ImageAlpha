@@ -55,9 +55,9 @@ Pre-built binaries are available on the [**Releases**](https://github.com/bensqu
 ### Clone and build
 
 ```sh
-git clone --recursive https://github.com/bensquire/ImageAlpha.git
+git clone https://github.com/bensquire/ImageAlpha.git
 cd ImageAlpha
-make pngquant   # build libimagequant (Rust)
+make imagequant  # build libimagequant (Rust)
 make release     # build the app (Xcode)
 ```
 

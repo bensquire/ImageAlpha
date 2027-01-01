@@ -19,7 +19,7 @@ included. It's AppKit with SwiftUI views, sandboxed, and targets macOS 15.
 | `Views/` | The SwiftUI sidebar and status bar, plus `ImageCanvasNSView`, the layer-hosting canvas that handles zoom, pan, the cursor, and drag in and out. |
 | `ImageAlphaTests/` | Swift Testing. Shared helpers (`makeTestCGImage`, `writeTestPNG`, …) are at the top of `IndexedPNGEncoderTests.swift`. |
 | `libdeflate/` | libdeflate's compressor, copied in, with a call added so that its output can be joined. |
-| `pngquant/` | A submodule, built with cargo by `make pngquant`, at the crate versions in `pngquant.Cargo.lock`. |
+| `imagequant/` | Our copy of libimagequant (Rust), built with cargo by `make imagequant`. Its `README.md` says where it's from and what's changed. |
 | `samples/` | Test images. `dice.png` has plenty of partial alpha. |
 
 ## Commands

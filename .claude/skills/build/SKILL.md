@@ -6,8 +6,7 @@ description: Build ImageAlpha from the command line — libimagequant with cargo
 # Building ImageAlpha
 
 ImageAlpha is an Xcode project (`ImageAlpha.xcodeproj`, scheme `ImageAlpha`)
-that links libimagequant, a Rust library in the `pngquant` submodule, as a
-static archive. The `Makefile` wraps both. Everything here runs from the repo
+that links libimagequant, a Rust library in `imagequant/`, as a static archive. The `Makefile` wraps both. Everything here runs from the repo
 root.
 
 ## Prerequisites
@@ -16,25 +15,20 @@ root.
 |---|---|---|
 | Xcode | The app targets macOS 15, Swift 5 language mode, arm64 only | Xcode 26.6 |
 | Rust (`cargo`) | Builds libimagequant | cargo 1.93.0 |
-| `pngquant` submodule | libimagequant's source | `git submodule status pngquant` starts with a space, not `-` |
 | swift-format (in Xcode's toolchain, as `swift format`) | `make lint`, `make format`, the format hook | 6.3.0 |
 | create-dmg, gh (Homebrew) | Only for the release path | — |
-
-A fresh clone needs `git submodule update --init` before anything builds.
 
 ## libimagequant
 
 ```bash
-make pngquant
+make imagequant
 ```
 
-Builds `pngquant/target/release/libimagequant_sys.a` with thin LTO, which the
+Builds `imagequant/target/release/libimagequant_sys.a` with thin LTO, which the
 Xcode project finds through `LIBRARY_SEARCH_PATHS`. Up to date, it takes 0.1 s.
-libimagequant's repository ignores its `Cargo.lock`, so ours,
-`pngquant.Cargo.lock`, is copied in and the build runs `--locked`. To take newer
-crates, run `cargo update` in `pngquant/`, copy `Cargo.lock` back over
-`pngquant.Cargo.lock`, and run the tests.
-Cargo's "profiles for the non root package will be ignored" warning is noise.
+The build runs `--locked`; to take newer crates, run `cargo update` in
+`imagequant/` and then the tests. It's our own copy, free to be changed: its
+`README.md` says what it was copied from and what is different.
 `make test` runs this first; a Debug build through the run-imagealpha driver
 does too.
 
@@ -81,8 +75,8 @@ libimagequant linked in, 276 KB of textures and a 76 KB icon, and no
 make test
 ```
 
-Runs `make pngquant`, then `xcodebuild … -configuration Debug test`, ad-hoc
-signed. The suite is Swift Testing: 147 tests in 10 suites, 6–10 s warm, of
+Runs `make imagequant` and libimagequant's own tests, then `xcodebuild …
+-configuration Debug test`, ad-hoc signed. The app's suite is Swift Testing: 147 tests in 10 suites, 6–10 s warm, of
 which the tests themselves take 0.7 s. The test host is the app itself
 (`TEST_HOST`), so tests run inside ImageAlpha and its sandbox container.
 `Unable to get synchronousRemoteObjectProxy … com.apple.linkd.autoShortcut`
@@ -97,7 +91,7 @@ xcodebuild -project ImageAlpha.xcodeproj -scheme ImageAlpha -configuration Debug
 # a whole suite: -only-testing:ImageAlphaTests/QuantizerTests
 ```
 
-One test takes about 3 s, nearly all of it the build check. Run `make pngquant`
+One test takes about 3 s, nearly all of it the build check. Run `make imagequant`
 first if libimagequant has never been built.
 
 ## Lint and format
@@ -118,8 +112,7 @@ set.
 
 `.github/workflows/ci.yml`, on pushes and pull requests to `master`
 (macOS 26 with Xcode 26.6 pinned, so its swift-format matches a local Xcode
-26.6; submodules checked out): `make lint`,
-install Rust, `make pngquant`, `make release`, `make test`. Both workflows pin
+26.6): `make lint`, install Rust, `make imagequant`, `make release`, `make test`. Both workflows pin
 each action to a commit, with its tag in a comment. The same locally:
 
 ```bash
@@ -135,7 +128,7 @@ differ, only CI shows that a change builds.
 
 `make clean` runs `xcodebuild clean` and deletes `build/` (where the DMG and
 the copied release app go). It leaves libimagequant alone;
-`cargo clean --manifest-path pngquant/imagequant-sys/Cargo.toml` removes that.
+`cargo clean --manifest-path imagequant/imagequant-sys/Cargo.toml` removes that.
 
 ## The release path
 

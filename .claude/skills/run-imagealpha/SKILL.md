@@ -14,13 +14,11 @@ release path on their own.
 
 ## Prerequisites
 
-You need Xcode, Rust (for libimagequant), and the `pngquant` submodule checked
-out. The submodule line should start with a space, not `-`.
+You need Xcode, and Rust for libimagequant.
 
 ```bash
 xcodebuild -version | head -1      # Xcode 26.6 here
 cargo --version                    # cargo 1.93.0 here
-git submodule status pngquant
 ```
 
 The terminal running the agent needs **Accessibility** permission (to click)
@@ -38,11 +36,10 @@ osascript -e 'tell application "System Events" to get UI elements enabled'
 .claude/skills/run-imagealpha/driver.sh build
 ```
 
-This runs `make pngquant` (cargo), then `xcodebuild` for Debug with ad-hoc
+This runs `make imagequant` (cargo), then `xcodebuild` for Debug with ad-hoc
 signing and the release's `-Osize` (Debug's own `-Onone` is four times slower on
-a large image), and prints the app's path in DerivedData. Two kinds of output are
-noise: cargo's "profiles for the non root package will be ignored" warning,
-and xcodebuild's "multiple matching destinations" lines.
+a large image), and prints the app's path in DerivedData. xcodebuild's "multiple
+matching destinations" lines are noise.
 
 ## Run (agent path)
 

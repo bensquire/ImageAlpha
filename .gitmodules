@@ -1,3 +1,0 @@
-[submodule "pngquant"]
-	path = pngquant
-	url = https://github.com/ImageOptim/libimagequant.git

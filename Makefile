@@ -1,7 +1,6 @@
 PROJECT = ImageAlpha.xcodeproj
 SCHEME = ImageAlpha
 BUILD_DIR = build
-PNGQUANT_DIR = pngquant
 VERSION = $(shell /usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" Info.plist)
 DEVELOPMENT_TEAM ?=
 APP_PATH = $(BUILD_DIR)/ImageAlpha.app
@@ -14,22 +13,17 @@ built_app = $(shell xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configurat
 # the reason for -Osize.
 TRIAL_FLAGS = -configuration Debug SWIFT_OPTIMIZATION_LEVEL=-Osize CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
 
-.PHONY: build debug trial release archive clean pngquant sign notarize dmg publish test lint format
+.PHONY: build debug trial release archive clean imagequant sign notarize dmg publish test lint format
 
 build: debug
 
-# libimagequant's repository ignores its Cargo.lock, so each build took whatever
-# crate versions were newest that day. Ours is copied in. To update it, run
-# `cargo update` there and copy the result back.
-pngquant:
-	cmp -s pngquant.Cargo.lock $(PNGQUANT_DIR)/Cargo.lock || cp pngquant.Cargo.lock $(PNGQUANT_DIR)/Cargo.lock
-	CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
-		cargo build --locked --release --manifest-path $(PNGQUANT_DIR)/imagequant-sys/Cargo.toml
+imagequant:
+	cargo build --locked --release --manifest-path imagequant/imagequant-sys/Cargo.toml
 
 debug:
 	xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configuration Debug build
 
-trial: pngquant
+trial: imagequant
 	xcodebuild -project $(PROJECT) -scheme $(SCHEME) $(TRIAL_FLAGS) -quiet build
 
 app-path-%:
@@ -91,7 +85,8 @@ lint:
 format:
 	swift format --in-place --recursive *.swift Views ImageAlphaTests
 
-test: pngquant
+test: imagequant
+	cargo test --locked --release --quiet --workspace --manifest-path imagequant/Cargo.toml
 	xcodebuild -project $(PROJECT) -scheme $(SCHEME) $(TRIAL_FLAGS) test
 
 clean:

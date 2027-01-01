@@ -12,8 +12,6 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          submodules: recursive
 
       - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
         with:
@@ -24,8 +22,8 @@ jobs:
         with:
           toolchain: stable
 
-      - name: Build pngquant
-        run: make pngquant
+      - name: Build libimagequant
+        run: make imagequant
 
       # Before the certificate is imported: a tag can point at a commit CI never saw.
       - name: Lint
