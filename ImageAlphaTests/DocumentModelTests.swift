@@ -1,4 +1,5 @@
 import AppKit
+import IOSurface
 import Testing
 
 @testable import ImageAlpha
@@ -87,6 +88,141 @@ struct DocumentModelTests {
         #expect(uniqueColors(in: try #require(DecodedImage(pngData: first)).rgba).count > 100)
         #expect(uniqueColors(in: try #require(DecodedImage(pngData: data)).rgba).count <= 4)
     }
+
+    @MainActor @Test func currentDataIsForTheParametersAsTheyStand() async throws {
+        // Arrange
+        let model = DocumentModel()
+        try model.loadImage(from: writeGradientPNG(named: "gradient.png"))
+        await settle(model)
+
+        // Act: as Copy does, straight after a change
+        model.numberOfColors = 4
+        let data = try await model.currentPNGData()
+
+        // Assert: it used to copy the result before, with over 100
+        #expect(uniqueColors(in: try #require(DecodedImage(pngData: data)).rgba).count <= 4)
+    }
+
+    // MARK: - Previews
+
+    private func makeSurface() throws -> IOSurface {
+        try #require(IOSurface(properties: [.width: 1, .height: 1, .bytesPerElement: 4]))
+    }
+
+    @MainActor @Test func aPreviewShowsUntilTheResultIsIn() async throws {
+        // Arrange
+        let model = DocumentModel()
+        let surface = try makeSurface()
+        try model.loadImage(from: writeGradientPNG(named: "gradient.png"))
+        await settle(model)
+        model.drawPreview = { _, _ in surface }
+
+        // Act
+        model.numberOfColors = 4
+        await model.previewTask?.value
+        let during = (preview: model.preview, status: model.statusMessage)
+        _ = try await model.currentPNGData()
+
+        // Assert: nor does the status give the last result's size meanwhile
+        #expect(during.preview === surface)
+        #expect(during.status.hasSuffix("Quantized: …"), "status: \(during.status)")
+        #expect(model.preview == nil)
+        #expect(model.statusMessage.contains("Quantized: 4 colors"), "status: \(model.statusMessage)")
+    }
+
+    @MainActor @Test func previewsSkipToTheNewestParameters() async throws {
+        // Arrange: the first preview is held up until the slider has moved on
+        let model = DocumentModel()
+        let surface = try makeSurface()
+        try model.loadImage(from: writeGradientPNG(named: "gradient.png"))
+        await settle(model)
+        let (slider, finishFirst) = AsyncStream<Void>.makeStream()
+        var drawn: [Int] = []
+        model.drawPreview = { _, options in
+            drawn.append(options.numberOfColors)
+            if drawn.count == 1 { for await _ in slider {} }
+            return surface
+        }
+
+        // Act
+        model.numberOfColors = 128
+        while drawn.isEmpty { await Task.yield() }
+        model.numberOfColors = 64
+        model.numberOfColors = 32
+        finishFirst.finish()
+        await model.previewTask?.value
+
+        // Assert
+        #expect(drawn == [128, 32])
+    }
+
+    @MainActor @Test func aPreviewSlowerThanTheResultIsNotShown() async throws {
+        // Arrange
+        let model = DocumentModel()
+        let surface = try makeSurface()
+        try model.loadImage(from: writeGradientPNG(named: "gradient.png"))
+        await settle(model)
+        let (result, resultIsIn) = AsyncStream<Void>.makeStream()
+        model.drawPreview = { _, _ in
+            for await _ in result {}
+            return surface
+        }
+
+        // Act
+        model.numberOfColors = 4
+        _ = try await model.currentPNGData()
+        resultIsIn.finish()
+        await model.previewTask?.value
+
+        // Assert
+        #expect(model.preview == nil)
+        #expect(model.statusMessage.contains("Quantized: 4 colors"), "status: \(model.statusMessage)")
+    }
+
+    @MainActor @Test func aResultMovedOnFromLeavesTheNewerPreviewUp() async throws {
+        // Arrange
+        let model = DocumentModel()
+        let surface = try makeSurface()
+        model.speed = 10
+        try model.loadImage(from: writeTestPNG(named: "image.png"))
+        await settle(model)
+        model.drawPreview = { _, _ in surface }
+
+        // Act: a result lands within 50 ms of the next change, before the pause
+        // is over. On a busy machine it can miss that, so go again.
+        var landed = false
+        for colors in 10..<60 where !landed {
+            model.numberOfColors = colors
+            await model.parameterTask?.value
+            let previous = model.quantizedImage
+            model.numberOfColors = colors + 100
+            while model.parameterTask != nil && model.quantizedImage === previous { await Task.yield() }
+            landed = model.quantizedImage !== previous
+        }
+
+        // Assert: or the picture would jump back to it for a moment
+        #expect(landed)
+        #expect(model.preview === surface)
+    }
+
+    @MainActor @Test func revertDoesNotLeaveTheOldImagesPreviewUp() async throws {
+        // Arrange
+        let model = DocumentModel()
+        let surface = try makeSurface()
+        model.drawPreview = { _, _ in surface }
+        try model.loadImage(from: writeGradientPNG(named: "gradient.png"))
+        await model.previewTask?.value
+        let before = model.preview
+
+        // Act
+        try model.loadImage(from: writeTestPNG(named: "image.png"))
+
+        // Assert
+        #expect(before === surface)
+        #expect(model.preview == nil)
+    }
+
+    // MARK: - Failures
 
     /// An image vImage can't convert: a mask.
     private func makeUnreadableImage() throws -> CGImage {

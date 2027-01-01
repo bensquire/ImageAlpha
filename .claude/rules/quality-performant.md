@@ -18,6 +18,14 @@ The cost is in a few places, and they are written for the machine:
   about 30 ms (it used to run on for up to 1.5 s, with the next one waiting),
   identical options are skipped, and the last two results are kept so switching
   modes restores one without quantizing again.
+- **Previews.** A result takes too long to follow a slider: in a 2 s drag of
+  Quality the app used to show none. `PreviewRenderer` starts at once, without
+  the 50 ms wait, on a palette from 40,000 pixels and the GPU's match for every
+  pixel. On an 8 MP photo that showed over 80 pictures in the same drag, and
+  the first one 76 ms after a single change rather than 394. It costs 3.4 s of
+  processor time in that drag rather than 1.2, and about 100 MB at the peak.
+  Previews don't queue: the next is of the newest parameters. The result
+  replaces the preview, and only the result is saved, copied or dragged out.
 - **Encoding.** On the same image the encoder was the slowest phase, 990 ms,
   until `packScanlines` stopped appending byte by byte (410 ms to 2 ms). It is
   now bound by deflate, which runs in 128 KB blocks across the cores: level 5
@@ -25,7 +33,9 @@ The cost is in a few places, and they are written for the machine:
   about 2 % smaller). The level-9 encode runs off the main actor, 400 ms after
   the result settles, and a save asks for it directly through `finalPNGData()`.
 - **The canvas.** Layer-hosting, with the background as a layer, so panning
-  moves layers rather than redrawing.
+  moves layers rather than redrawing. A preview is an `IOSurface` the layer
+  shows as it is; converting an 8 MP `CGImage`'s colours held the main thread
+  for 22 ms.
 
 Everything else is written for the reader. Which is which is decided by
 measuring — on a large image, before and after, with the figures in the commit

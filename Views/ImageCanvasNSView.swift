@@ -1,4 +1,5 @@
 import AppKit
+import IOSurface
 import QuartzCore
 
 class ImageCanvasNSView: NSView {
@@ -58,6 +59,15 @@ class ImageCanvasNSView: NSView {
             if zoomingToFill != 0 {
                 zoomToFill(scale: zoomingToFill)
             }
+            updateImageLayer()
+        }
+    }
+
+    /// Shown over `displayImage` while there is one. A layer takes the surface
+    /// as it is (CALayer.h, `contents`); an 8 MP CGImage held the main thread
+    /// for 22 ms while Core Animation converted its colours.
+    var preview: IOSurface? {
+        didSet {
             updateImageLayer()
         }
     }
@@ -284,7 +294,10 @@ class ImageCanvasNSView: NSView {
     /// mirrors the original — so a newly loaded image can't split against the
     /// previous one. Geometry is owned by repositionImageLayer/updateSplitLayers.
     private func syncLayerContents() {
-        if let img = showOriginal || isPeeking ? originalImage : displayImage {
+        let showsOriginal = showOriginal || isPeeking
+        if let preview, !showsOriginal {
+            imageLayer.contents = preview
+        } else if let img = showsOriginal ? originalImage : displayImage {
             var rect = NSRect(origin: .zero, size: img.size)
             imageLayer.contents = img.cgImage(forProposedRect: &rect, context: nil, hints: nil)
         } else {

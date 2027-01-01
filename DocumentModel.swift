@@ -1,4 +1,5 @@
 import AppKit
+import IOSurface
 import ImageIO
 import Observation
 import os
@@ -37,6 +38,9 @@ class DocumentModel {
     var showOriginal: Bool = false { didSet { if showOriginal { compareMode = false } } }
     var quantizedImage: NSImage?
     var quantizedPNGData: Data?
+    /// Roughly what the parameters will give, to show until `quantizedImage` is
+    /// theirs. Only for showing: saves, copies and drags wait for the result.
+    private(set) var preview: IOSurface?
     var compareMode: Bool = false { didSet { if compareMode { showOriginal = false } } }
     /// A quantization is running, or a save is waiting for its data.
     var isBusy: Bool { quantizationTask != nil || isPreparingSave }
@@ -59,11 +63,18 @@ class DocumentModel {
     nonisolated static let gettingStarted = "To get started, drop a PNG image onto the area on the right."
 
     private let quantizer = Quantizer()
+    private let previewRenderer = PreviewRenderer()
+    /// Tests put their own in its place, to decide when it finishes.
+    @ObservationIgnored lazy var drawPreview: (CGImage, QuantizationOptions) async -> IOSurface? = {
+        [previewRenderer] in await previewRenderer.render($0, options: $1)
+    }
     // Each is nil once its work is done. One that isn't cancelled is the
     // current one, since whatever replaces it cancels it. The first is the
     // 50 ms pause, readable so that tests can wait for it.
     @ObservationIgnored private(set) var parameterTask: Task<Void, Never>?
     private var quantizationTask: Task<Void, Never>?
+    /// Draws one preview after another until it has caught up.
+    @ObservationIgnored private(set) var previewTask: Task<Void, Never>?
     /// Why the current parameters have no result; nil when they have one.
     @ObservationIgnored private var failure: Error?
     /// Debounced background maximum-effort re-encode of the current result.
@@ -94,6 +105,7 @@ class DocumentModel {
     /// debounce ends, by which time a file being opened may have loaded its image.
     private func parametersChanged() {
         let isEdit = sourceImage != nil
+        requestPreview()
         parameterTask?.cancel()
         parameterTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(50))
@@ -128,6 +140,7 @@ class DocumentModel {
         resultStats = nil
         completedOptions = nil
         recentResults.removeAll()
+        endPreview()
         let generation = loadGeneration
         Task.detached { [weak self] in
             let count = Self.countUniqueColors(in: cgImage)
@@ -138,6 +151,7 @@ class DocumentModel {
             }
         }
 
+        requestPreview()
         requestQuantization()
     }
 
@@ -166,6 +180,7 @@ class DocumentModel {
             quantizedImage = sourceImage
             resultStats = nil
             completedOptions = nil
+            endPreview()
             updateStatus()
             return
         }
@@ -199,9 +214,43 @@ class DocumentModel {
                 Self.logger.error(
                     "requestQuantization failed: \(error.localizedDescription, privacy: .public)")
                 self.failure = error
+                self.endPreview()
                 self.updateStatus()
             }
         }
+    }
+
+    /// Shows the parameters as they change, without the pause the result waits
+    /// for. Previews don't queue: when one is done, the next is of whatever the
+    /// parameters have become.
+    private func requestPreview() {
+        if effectiveOptions == completedOptions { endPreview() }
+        guard previewTask == nil else { return }
+        previewTask = Task {
+            var drawn: QuantizationOptions?
+            while let cgImage = sourceCGImage, let options = effectiveOptions,
+                options != completedOptions, options != drawn, failure == nil
+            {
+                let surface = await drawPreview(cgImage, options)
+                drawn = cgImage === sourceCGImage ? options : nil
+                // The result may have got here first, or another image.
+                guard let surface, drawn != nil, isWaitingForResult else { continue }
+                preview = surface
+                updateStatus()
+            }
+            previewTask = nil
+            if !isWaitingForResult { endPreview() }
+        }
+    }
+
+    /// The parameters ask for a palette that there's no result for yet.
+    private var isWaitingForResult: Bool {
+        effectiveOptions != nil && effectiveOptions != completedOptions && failure == nil
+    }
+
+    private func endPreview() {
+        preview = nil
+        Task { await previewRenderer.releasePixels() }
     }
 
     func updateDithering() {
@@ -225,6 +274,8 @@ class DocumentModel {
         if recentResults.count > 2 {
             recentResults.removeLast()
         }
+        // A result the user has moved on from leaves the newer preview up.
+        if !isWaitingForResult { endPreview() }
         updateStatus()
         if result.bitmap != nil {
             refinementTask?.cancel()
@@ -281,6 +332,16 @@ class DocumentModel {
             await quantizationTask?.value
             await refineCurrentResult()
         }
+        return try await currentPNGData()
+    }
+
+    /// The PNG for the parameters as they stand, once it's in. Not always the
+    /// smallest encode, as `finalPNGData` is, but it doesn't wait for one.
+    func currentPNGData() async throws -> Data {
+        while parameterTask != nil || quantizationTask != nil {
+            await parameterTask?.value
+            await quantizationTask?.value
+        }
         if let failure { throw failure }
         guard let quantizedPNGData else { throw CocoaError(.fileWriteUnknown) }
         return quantizedPNGData
@@ -297,7 +358,9 @@ class DocumentModel {
         }
 
         statusMessage = Self.formatStatus(
-            quantizedSize: quantizedPNGData.count,
+            // Not known until the result is in; the last one's wouldn't be true
+            // of what's on the screen.
+            quantizedSize: preview == nil ? quantizedPNGData.count : nil,
             sourceSize: sourceFileData?.count,
             sourceColorCount: sourceColorCount,
             // What the result has, which can be fewer than were asked for.
@@ -309,7 +372,7 @@ class DocumentModel {
     /// Numbers follow `locale`, the user's own by default, rather than a
     /// fixed "," separator.
     nonisolated static func formatStatus(
-        quantizedSize: Int,
+        quantizedSize: Int?,
         sourceSize: Int?,
         sourceColorCount: Int?,
         colorsDisplay: String,
@@ -328,6 +391,9 @@ class DocumentModel {
             originalParts.append("\(sizeString) bytes")
         }
 
+        guard let quantizedSize else {
+            return "Original: \(originalParts.joined(separator: ", ")). Quantized: …"
+        }
         let quantizedSizeStr = number(quantizedSize)
         var quantizedParts: [String] = []
         if sourceColorCount != nil {
@@ -405,7 +471,7 @@ class DocumentModel {
 
     var colorsDisplayString: String {
         if quantizationMode == .quality {
-            if let count = resultStats?.paletteCount { return "\(count)" }
+            if preview == nil, let count = resultStats?.paletteCount { return "\(count)" }
             return "…"
         }
         if numberOfColors > 256 { return "24-bit" }

@@ -154,10 +154,10 @@ extension ImageCanvasNSView {
 
 // MARK: - Drag Out
 
-/// What a drag-out carries: the PNG as it was when the drag began, and the
-/// name to give it.
+/// What a drag-out carries: a way to the PNG on the screen when the drag began,
+/// whose result may still be on its way, and the name to give it.
 struct PromisedPNG {
-    let data: Data
+    let data: () async throws -> Data
     let fileName: String
 }
 
@@ -210,22 +210,25 @@ extension ImageCanvasNSView: NSDraggingSource, NSFilePromiseProviderDelegate {
         (filePromiseProvider.userInfo as? PromisedPNG)?.fileName ?? Self.dragOutFileName(for: nil)
     }
 
-    /// Writes the PNG captured when the drag began, since the result may have
-    /// moved on by the time the drop lands. Reports a failure rather than
+    /// Writes the PNG the drag began with, since the result may have moved on by
+    /// the time the drop lands. Reports a failure rather than
     /// success with no file, and never replaces a file already at `url`.
     nonisolated func filePromiseProvider(
         _ filePromiseProvider: NSFilePromiseProvider,
         writePromiseTo url: URL,
         completionHandler handler: @escaping (Error?) -> Void
     ) {
-        do {
-            guard let promised = filePromiseProvider.userInfo as? PromisedPNG else {
-                throw CocoaError(.fileWriteUnknown, userInfo: [NSURLErrorKey: url])
+        let promised = filePromiseProvider.userInfo as? PromisedPNG
+        Task {
+            do {
+                guard let promised else {
+                    throw CocoaError(.fileWriteUnknown, userInfo: [NSURLErrorKey: url])
+                }
+                try await promised.data().write(to: url, options: .withoutOverwriting)
+                handler(nil)
+            } catch {
+                handler(error)
             }
-            try promised.data.write(to: url, options: .withoutOverwriting)
-            handler(nil)
-        } catch {
-            handler(error)
         }
     }
 

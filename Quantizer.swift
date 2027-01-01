@@ -102,21 +102,7 @@ actor Quantizer {
             throw QuantizationError.failedToRemap(remapErr)
         }
 
-        guard let palettePtr = liq_get_palette(result) else {
-            throw QuantizationError.failedToQuantize(LIQ_OK)
-        }
-        let palette = palettePtr.pointee
-        let colorCount = Int(palette.count)
-
-        let paletteEntries: [IndexedPNGEncoder.PaletteEntry] = withUnsafePointer(to: palette.entries) {
-            entriesPtr in
-            entriesPtr.withMemoryRebound(to: liq_color.self, capacity: 256) { colors in
-                (0..<colorCount).map { i in
-                    IndexedPNGEncoder.PaletteEntry(
-                        red: colors[i].r, green: colors[i].g, blue: colors[i].b, alpha: colors[i].a)
-                }
-            }
-        }
+        let paletteEntries = try Self.paletteEntries(of: result)
         let indices = [UInt8](UnsafeBufferPointer(start: remapped, count: pixelCount))
         let bitmap = IndexedBitmap(
             width: width, height: height, palette: paletteEntries, pixels: indices, density: density)
@@ -141,9 +127,49 @@ actor Quantizer {
             image: nsImage,
             pngData: pngData,
             bitmap: bitmap,
-            paletteCount: colorCount,
+            paletteCount: paletteEntries.count,
             quality: measuredQuality >= 0 ? Int(measuredQuality) : nil
         )
+    }
+
+    /// The palette alone, for pixels in the layout `readStraightRGBA` gives.
+    static func makePalette(
+        pixels: UnsafeRawPointer, width: Int, height: Int, options: QuantizationOptions
+    ) throws -> [IndexedPNGEncoder.PaletteEntry] {
+        guard let attr = liq_attr_create() else {
+            throw QuantizationError.failedToCreateAttr
+        }
+        defer { liq_attr_destroy(attr) }
+        configure(attr, with: options)
+
+        guard let image = liq_image_create_rgba(attr, pixels, Int32(width), Int32(height), 0) else {
+            throw QuantizationError.failedToCreateImage
+        }
+        defer { liq_image_destroy(image) }
+
+        var resultPtr: OpaquePointer?
+        let error = liq_image_quantize(image, attr, &resultPtr)
+        if error == LIQ_ABORTED { throw CancellationError() }
+        guard error == LIQ_OK, let result = resultPtr else {
+            throw QuantizationError.failedToQuantize(error)
+        }
+        defer { liq_result_destroy(result) }
+        return try paletteEntries(of: result)
+    }
+
+    private static func paletteEntries(of result: OpaquePointer) throws -> [IndexedPNGEncoder.PaletteEntry] {
+        guard let palettePtr = liq_get_palette(result) else {
+            throw QuantizationError.failedToQuantize(LIQ_OK)
+        }
+        let palette = palettePtr.pointee
+        return withUnsafePointer(to: palette.entries) { entriesPtr in
+            entriesPtr.withMemoryRebound(to: liq_color.self, capacity: 256) { colors in
+                (0..<Int(palette.count)).map { i in
+                    IndexedPNGEncoder.PaletteEntry(
+                        red: colors[i].r, green: colors[i].g, blue: colors[i].b, alpha: colors[i].a)
+                }
+            }
+        }
     }
 
     /// Writes the image into `destination` as straight-alpha sRGB RGBA, rows

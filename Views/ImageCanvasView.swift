@@ -37,6 +37,10 @@ struct ImageCanvasView: NSViewRepresentable {
             nsView.displayImage = qi
         }
 
+        if nsView.preview !== model.preview {
+            nsView.preview = model.preview
+        }
+
         if nsView.originalImage !== model.sourceImage {
             nsView.originalImage = model.sourceImage
         }

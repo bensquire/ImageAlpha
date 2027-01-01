@@ -1,4 +1,5 @@
 import AppKit
+import IOSurface
 import Testing
 
 @testable import ImageAlpha
@@ -168,6 +169,23 @@ struct ImageAlphaDocumentTests {
 
         // Assert
         #expect(document.promisedPNG?.fileName == "after-quantized.png")
+    }
+
+    @Test func aDragOutDuringAPreviewCarriesTheResultToCome() async throws {
+        // Arrange: a preview is up, and its result isn't in
+        let document = try open(writeGradientPNG(named: "gradient.png"))
+        let surface = try #require(IOSurface(properties: [.width: 1, .height: 1, .bytesPerElement: 4]))
+        _ = try await document.model.currentPNGData()
+        document.model.drawPreview = { _, _ in surface }
+        document.model.numberOfColors = 4
+        await document.model.previewTask?.value
+
+        // Act
+        let promised = try #require(document.promisedPNG)
+        let data = try await promised.data()
+
+        // Assert: the finished one, from before the change, has over 100
+        #expect(uniqueColors(in: try #require(DecodedImage(pngData: data)).rgba).count <= 4)
     }
 
     // MARK: - Dropping

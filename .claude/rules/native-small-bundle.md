@@ -10,11 +10,11 @@ paths: ["ImageAlpha.xcodeproj/**", "*.xcconfig", "Makefile", "textures/**", "png
 
 **Impact: MEDIUM**
 
-The Release `ImageAlpha.app` is about 1.3 MB (31 December 2026, `make
-release`): a 953 KB arm64 executable with libimagequant linked in statically,
+The Release `ImageAlpha.app` is about 1.3 MB (1 January 2027, `make
+release`): a 986 KB arm64 executable with libimagequant linked in statically,
 276 KB of textures, a 76 KB icon, and no `Frameworks` folder. There are no
-Swift package dependencies; zlib, vImage and ImageIO are the
-system's. `release.xcconfig` builds for size (`-Osize`, dead-code stripping,
+Swift package dependencies; zlib, vImage, ImageIO and
+Metal are the system's. `release.xcconfig` builds for size (`-Osize`, dead-code stripping,
 stripped symbols), and `make pngquant` builds libimagequant with thin LTO and
 one codegen unit.
 

@@ -19,6 +19,9 @@ dependencies run one way:
 - **`Quantizer`** is an actor around libimagequant: pixels and
   `QuantizationOptions` in, a `QuantizationResult` out. It knows nothing of
   documents, preferences or the UI.
+- **`PreviewRenderer`** is an actor around the GPU: an image and
+  `QuantizationOptions` in, an `IOSurface` to show out. `Quantizer` makes its
+  palette, so libimagequant is called from one file.
 - **`DocumentModel`** owns one document's state and decides what to ask for:
   `effectiveOptions` is the one place the sidebar's mode, colour count and
   quality target become options, or 24-bit passthrough.

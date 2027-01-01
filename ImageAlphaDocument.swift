@@ -286,16 +286,25 @@ class ImageAlphaDocument: NSDocument {
     var promisedPNG: PromisedPNG? {
         guard let data = model.quantizedPNGData else { return nil }
         let name = (fileURL ?? model.sourceURL)?.lastPathComponent
-        return PromisedPNG(data: data, fileName: ImageCanvasNSView.dragOutFileName(for: name))
+        let isCurrent = model.preview == nil
+        return PromisedPNG(
+            data: { [model] in isCurrent ? data : try await model.currentPNGData() },
+            fileName: ImageCanvasNSView.dragOutFileName(for: name))
     }
 
+    /// Straight after a change the screen shows a preview, so this waits for the
+    /// result rather than copy the one before it.
     @objc func copy(_ sender: Any?) {
-        guard let data = model.quantizedPNGData,
-            let image = model.quantizedImage
-        else {
-            NSSound.beep()
-            return
+        Task { @MainActor in
+            guard let data = try? await model.currentPNGData(), let image = model.quantizedImage else {
+                NSSound.beep()
+                return
+            }
+            copy(data, showing: image)
         }
+    }
+
+    private func copy(_ data: Data, showing image: NSImage) {
         // A single pasteboard item carrying both representations; separate
         // items would let paste targets pick up the unquantized TIFF render.
         let item = NSPasteboardItem()

@@ -25,6 +25,9 @@ or a file format, ask whether the OS has one. It usually does.
   images dragged in from Photos, Mail or a browser.
 - **Pixels and compression** are vImage for reading straight-alpha sRGB, and
   libz for deflate.
+- **Previews** are a Metal shader drawing into an `IOSurface`. Core Image's
+  `CIPalettize` looked like the system's answer, but it leaves alpha out of the
+  match: given 256 colours for `dice.png`, it drew 6,222.
 - **Controls** are SwiftUI's, labelled for VoiceOver even when the label is
   hidden; cursors are `NSCursor`'s; colours follow the view's appearance.
 - **Opening another app or a page** is `NSWorkspace`.

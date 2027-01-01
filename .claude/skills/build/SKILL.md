@@ -82,7 +82,7 @@ make test
 ```
 
 Runs `make pngquant`, then `xcodebuild … -configuration Debug test`, ad-hoc
-signed. The suite is Swift Testing: 132 tests in 9 suites, 6–10 s warm, of
+signed. The suite is Swift Testing: 147 tests in 10 suites, 6–10 s warm, of
 which the tests themselves take 0.7 s. The test host is the app itself
 (`TEST_HOST`), so tests run inside ImageAlpha and its sandbox container.
 `Unable to get synchronousRemoteObjectProxy … com.apple.linkd.autoShortcut`
