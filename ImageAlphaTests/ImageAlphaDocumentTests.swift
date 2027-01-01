@@ -188,7 +188,7 @@ struct ImageAlphaDocumentTests {
         #expect(uniqueColors(in: try #require(DecodedImage(pngData: data)).rgba).count <= 4)
     }
 
-    @Test func aDragOutDoesNotKeepAClosedDocumentInMemory() async throws {
+    @Test(.timeLimit(.minutes(1))) func aDragOutDoesNotKeepAClosedDocumentInMemory() async throws {
         // Arrange: the pasteboard keeps what was dragged until the next drag
         var document: ImageAlphaDocument? = try open(writeGradientPNG(named: "gradient.png"))
         weak let model = document?.model
@@ -197,8 +197,9 @@ struct ImageAlphaDocumentTests {
 
         // Act
         document = nil
-        // Work the model had under way can hold it a moment longer.
-        for _ in 0..<1000 where model != nil { await Task.yield() }
+        // A preview still being drawn holds it until it's done: seconds on CI,
+        // where the first one has the shader to compile.
+        while model != nil && !Task.isCancelled { await Task.yield() }
 
         // Assert
         #expect(model == nil)
