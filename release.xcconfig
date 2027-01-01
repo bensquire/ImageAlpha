@@ -26,4 +26,8 @@ LD_RUNPATH_SEARCH_PATHS = @loader_path/../Frameworks
 OTHER_LDFLAGS = $(inherited) -lz
 SWIFT_OPTIMIZATION_LEVEL = -Osize
 STRIP_SWIFT_SYMBOLS = YES
+// Xcode counts coverage for the scheme's tests, and puts the counters in every
+// build, released ones too. The cores fight over them: a 12 MP photo took 8.6 s
+// to compress for a save, not 0.2.
+ENABLE_CODE_COVERAGE = NO
 ASSETCATALOG_COMPILER_OPTIMIZATION = space
