@@ -1,7 +1,7 @@
 ---
 title: Fast Where It Counts, and Measured
 impact: HIGH
-impactDescription: Scrubbing a slider asks for a new quantization on every change; on a 12 MP image libimagequant alone takes about half a second
+impactDescription: Scrubbing a slider asks for a new quantization on every change; on a 12 MP photo each takes 150 ms or more
 tags: [quality, performance, concurrency, encoding, allocation]
 paths: ["*.swift", "Views/**/*.swift"]
 ---
@@ -12,8 +12,14 @@ paths: ["*.swift", "Views/**/*.swift"]
 
 The cost is in a few places, and they are written for the machine:
 
-- **Quantization.** libimagequant took about 450 ms on a 12 MP image. A
-  parameter change waits 50 ms for the slider to settle, libimagequant asks
+- **Quantization.** libimagequant took about 400 ms on a 12 MP photo, and our
+  changed copy takes 170: see `imagequant/README.md`. It keeps the colours it has
+  counted, so `Quantizer` holds on to the image until 10 s after the last
+  change. With the encoding, a first result takes 199 ms and later ones 155,
+  where both took 455; at speed 1 with dithering, 431 and 381, where both took
+  1,356. A speed-up must give the same palette and pixels as before, and
+  `imagequant/tests/same_result.rs` checks that.
+  A parameter change waits 50 ms for the slider to settle, libimagequant asks
   `Quantizer` as it works whether to go on, so a superseded request stops in
   about 30 ms (it used to run on for up to 1.5 s, with the next one waiting),
   identical options are skipped, and the last two results are kept so switching

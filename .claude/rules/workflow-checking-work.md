@@ -15,7 +15,7 @@ Before saying a change is done:
 1. **`make lint`** — `swift format lint --strict` over the whole tree, as CI and the pre-commit hook run it.
    The edit hooks format and lint each file as it changes; this catches the
    rest.
-2. **`make test`**, the whole suite: 147 tests in 10 suites, 6–10 s warm.
+2. **`make test`**, the whole suite: 150 tests in 10 suites, 6–10 s warm.
    It builds libimagequant first.
 3. **`make release`** when the change touches build settings, an xcconfig, the
    bridging header or the C calls. CI builds Release, and `-Osize`, stripping
@@ -39,7 +39,7 @@ Ran QuantizerTests; passes. Done.
 **Correct:**
 
 ```
-make lint clean (26 files); make test: 147 tests in 10 suites pass; make
+make lint clean (26 files); make test: 150 tests in 10 suites pass; make
 release builds. Opened a copy of dice.png with the driver, turned Dithered on
 and overwrote it: colour type 3, and the screenshot shows the dithered result.
 ```

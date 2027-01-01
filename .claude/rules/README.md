@@ -52,7 +52,7 @@ applies always. `_sections.md` defines the sections and their order;
 
 - [native-use-the-systems-feature](native-use-the-systems-feature.md) - NSDocument, sheets, file promises, vImage; a hand-built part says why
 - [native-keyboard-and-menus](native-keyboard-and-menus.md) - The shortcuts every Mac user knows; nothing AppKit already adds
-- [native-small-bundle](native-small-bundle.md) - About 1.2 MB, no frameworks of its own
+- [native-small-bundle](native-small-bundle.md) - About 1.3 MB, no frameworks of its own
 - [native-check-apples-documentation](native-check-apples-documentation.md) - Look it up in `scrapple` before using, copying or asserting
 
 ### Communication

@@ -11,7 +11,7 @@ included. It's AppKit with SwiftUI views, sandboxed, and targets macOS 15.
 | `ImageAlphaApp.swift` | The `@main` app delegate and the hand-built main menu. |
 | `ImageAlphaDocument.swift` | The `NSDocument`: reading, the overwrite confirmation on every save path, opening dropped files, Copy. |
 | `DocumentModel.swift` | Per-document state (`@Observable`). Runs quantization 50 ms after a parameter stops changing, and the maximum-effort re-encode. |
-| `Quantizer.swift` | An actor around libimagequant. It reads pixels as straight-alpha sRGB with vImage. |
+| `Quantizer.swift` | An actor around libimagequant. It reads pixels as straight-alpha sRGB with vImage, and keeps the image for 10 s for the next change. |
 | `PreviewRenderer.swift` | An actor that draws a rough result on the GPU while the real one runs, shown as sliders move. Never saved, copied or dragged out. |
 | `IndexedPNGEncoder.swift` | Writes indexed PNGs (PLTE/tRNS) by hand: libdeflate in pieces across the cores, level 6 for a result as it arrives and 12 for saves. |
 | `BackgroundRenderer.swift` | Canvas backgrounds (checkerboard, colours, textures) and the cached texture images. |

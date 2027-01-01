@@ -46,9 +46,54 @@ enum QuantizationError: Error, LocalizedError {
     }
 }
 
+/// An image in the form libimagequant reads. The library keeps what it has worked out about one,
+/// like how many pixels have each colour, for the next palette.
+private final class LibraryImage {
+    /// Also keeps the image alive, so that no other can turn up at its address
+    let source: CGImage
+    let handle: OpaquePointer
+    private let pixels: UnsafeMutableRawPointer
+
+    init(_ source: CGImage, attributes: OpaquePointer) throws {
+        // Owned here, not by a context, because libimagequant keeps pointing at these bytes.
+        let pixels = UnsafeMutableRawPointer.allocate(
+            byteCount: source.width * source.height * 4, alignment: 16)
+        guard Quantizer.readStraightRGBA(source, into: pixels) else {
+            pixels.deallocate()
+            throw QuantizationError.failedToGetPixelData
+        }
+        guard
+            let handle = liq_image_create_rgba(
+                attributes, pixels, Int32(source.width), Int32(source.height), 0)
+        else {
+            pixels.deallocate()
+            throw QuantizationError.failedToCreateImage
+        }
+        self.source = source
+        self.handle = handle
+        self.pixels = pixels
+    }
+
+    deinit {
+        liq_image_destroy(handle)
+        pixels.deallocate()
+    }
+}
+
 actor Quantizer {
 
     private static let srgb = CGColorSpace(name: CGColorSpace.sRGB)
+
+    /// The last image quantized, for when only the options change
+    private var image: LibraryImage?
+    private let timeToKeepImage: Duration
+    /// Readable so that tests can wait for it
+    private(set) var imageRelease: Task<Void, Never>?
+    var isKeepingImage: Bool { image != nil }
+
+    init(timeToKeepImage: Duration = .seconds(10)) {
+        self.timeToKeepImage = timeToKeepImage
+    }
 
     /// `density` passes through to the PNG, since a CGImage doesn't carry it.
     func quantize(
@@ -62,14 +107,6 @@ actor Quantizer {
         let height = cgImage.height
         let pixelCount = width * height
 
-        // Owned here, not by a context, because libimagequant keeps pointing
-        // at these bytes until the remap below is done.
-        let pixelData = UnsafeMutableRawPointer.allocate(byteCount: pixelCount * 4, alignment: 16)
-        defer { pixelData.deallocate() }
-        guard Self.readStraightRGBA(cgImage, into: pixelData) else {
-            throw QuantizationError.failedToGetPixelData
-        }
-
         guard let attr = liq_attr_create() else {
             throw QuantizationError.failedToCreateAttr
         }
@@ -77,10 +114,8 @@ actor Quantizer {
 
         Self.configure(attr, with: options)
 
-        guard let liqImage = liq_image_create_rgba(attr, pixelData, Int32(width), Int32(height), 0) else {
-            throw QuantizationError.failedToCreateImage
-        }
-        defer { liq_image_destroy(liqImage) }
+        let liqImage = try libraryImage(for: cgImage, attributes: attr).handle
+        defer { releaseImageWhenIdle() }
 
         var resultPtr: OpaquePointer?
         let quantErr = liq_image_quantize(liqImage, attr, &resultPtr)
@@ -130,6 +165,28 @@ actor Quantizer {
             paletteCount: paletteEntries.count,
             quality: measuredQuality >= 0 ? Int(measuredQuality) : nil
         )
+    }
+
+    private func libraryImage(for source: CGImage, attributes: OpaquePointer) throws -> LibraryImage {
+        if let image, image.source === source { return image }
+        image = nil
+        let new = try LibraryImage(source, attributes: attributes)
+        image = new
+        return new
+    }
+
+    /// Changes come one after another while someone tries settings out, and then not for a while.
+    private func releaseImageWhenIdle() {
+        imageRelease?.cancel()
+        imageRelease = Task { [weak self, timeToKeepImage] in
+            try? await Task.sleep(for: timeToKeepImage)
+            guard !Task.isCancelled else { return }
+            await self?.releaseImage()
+        }
+    }
+
+    private func releaseImage() {
+        image = nil
     }
 
     /// The palette alone, for pixels in the layout `readStraightRGBA` gives.
@@ -228,15 +285,23 @@ actor Quantizer {
         width: Int,
         height: Int
     ) -> NSImage? {
+        // Each colour as the four bytes of a pixel
+        let colors = palette.map { color in
+            withUnsafeBytes(of: (color.red, color.green, color.blue, color.alpha)) {
+                $0.loadUnaligned(as: UInt32.self)
+            }
+        }
+        let pieceSize = 1 << 18
+        let pieceCount = (indices.count + pieceSize - 1) / pieceSize
         var outputPixels = Data(count: indices.count * 4)
         outputPixels.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
-            for (i, index) in indices.enumerated() {
-                let color = palette[Int(index)]
-                let offset = i * 4
-                bytes[offset + 0] = color.red
-                bytes[offset + 1] = color.green
-                bytes[offset + 2] = color.blue
-                bytes[offset + 3] = color.alpha
+            // Each iteration writes only its own pixels.
+            nonisolated(unsafe) let pixels = bytes.bindMemory(to: UInt32.self)
+            DispatchQueue.concurrentPerform(iterations: pieceCount) { piece in
+                let start = piece * pieceSize
+                for i in start..<min(start + pieceSize, indices.count) {
+                    pixels[i] = colors[Int(indices[i])]
+                }
             }
         }
 

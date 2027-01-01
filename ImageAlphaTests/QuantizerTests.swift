@@ -210,6 +210,61 @@ struct QuantizerTests {
         #expect(ditheredPixels != plainPixels, "dithering put every pixel where plain remapping did")
     }
 
+    // MARK: - Keeping the image between runs
+
+    @Test func anImageUsedBeforeGivesTheSameResult() async throws {
+        // Arrange: what each of these makes of the image on its own
+        let image = try makeGradientImage(width: 300, height: 300)
+        let runs = [
+            QuantizationOptions(numberOfColors: 40, dithering: true),
+            QuantizationOptions(numberOfColors: 7),
+            QuantizationOptions(dithering: true, speed: 1),
+            QuantizationOptions(qualityTarget: 60),
+        ]
+        var expected: [Data] = []
+        for options in runs {
+            expected.append(try await Quantizer().quantize(cgImage: image, options: options).pngData)
+        }
+        let quantizer = Quantizer()
+
+        // Act
+        var results: [Data] = []
+        for options in runs {
+            results.append(try await quantizer.quantize(cgImage: image, options: options).pngData)
+        }
+
+        // Assert
+        #expect(results == expected)
+    }
+
+    @Test func anotherImageOfTheSameSizeGetsItsOwnResult() async throws {
+        // Arrange
+        let red = try makeImage(width: 20, height: 20, colors: [[255, 0, 0]])
+        let blue = try makeImage(width: 20, height: 20, colors: [[0, 0, 255]])
+        let quantizer = Quantizer()
+        _ = try await quantizer.quantize(cgImage: red, options: QuantizationOptions())
+
+        // Act
+        let result = try await quantizer.quantize(cgImage: blue, options: QuantizationOptions())
+
+        // Assert
+        let pixels = try decodeRGBA(result.pngData).rgba
+        #expect(Array(pixels.prefix(4)) == [0, 0, 255, 255])
+    }
+
+    @Test func letsGoOfTheImageWhenIdle() async throws {
+        // Arrange
+        let image = try makeImage(width: 20, height: 20, colors: [[255, 0, 0]])
+        let quantizer = Quantizer(timeToKeepImage: .zero)
+        _ = try await quantizer.quantize(cgImage: image, options: QuantizationOptions())
+
+        // Act
+        await quantizer.imageRelease?.value
+
+        // Assert
+        #expect(await !quantizer.isKeepingImage, "the pixels are still in memory")
+    }
+
     // MARK: - Cancellation
 
     @Test func aSupersededRunStopsPartWay() async throws {

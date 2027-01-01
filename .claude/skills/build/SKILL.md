@@ -65,7 +65,7 @@ make release
 
 Builds the Release configuration (`release.xcconfig`: `-Osize`, dead-code
 stripping, stripped symbols), ad-hoc signed when `DEVELOPMENT_TEAM` is unset.
-This is what CI builds. The app is about 1.2 MB: an 889 KB executable with
+This is what CI builds. The app is about 1.3 MB: a 994 KB executable with
 libimagequant linked in, 276 KB of textures and a 76 KB icon, and no
 `Frameworks` folder.
 
@@ -76,7 +76,7 @@ make test
 ```
 
 Runs `make imagequant` and libimagequant's own tests, then `xcodebuild …
--configuration Debug test`, ad-hoc signed. The app's suite is Swift Testing: 147 tests in 10 suites, 6–10 s warm, of
+-configuration Debug test`, ad-hoc signed. The app's suite is Swift Testing: 150 tests in 10 suites, 6–10 s warm, of
 which the tests themselves take 0.7 s. The test host is the app itself
 (`TEST_HOST`), so tests run inside ImageAlpha and its sandbox container.
 `Unable to get synchronousRemoteObjectProxy … com.apple.linkd.autoShortcut`
