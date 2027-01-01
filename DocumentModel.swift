@@ -36,13 +36,22 @@ class DocumentModel {
     }
     var speed: Int = Preferences.speed { didSet { if speed != oldValue { parametersChanged() } } }
     var showOriginal: Bool = false { didSet { if showOriginal { compareMode = false } } }
-    var quantizedImage: NSImage?
+    /// The result, as the contents of a layer: the source itself in 24-bit.
+    private(set) var quantizedPicture: AnyObject?
     var quantizedPNGData: Data?
-    /// Roughly what the parameters will give, to show until `quantizedImage` is
+    /// Roughly what the parameters will give, to show until `quantizedPicture` is
     /// theirs. Only for showing: saves, copies and drags wait for the result.
     private(set) var preview: IOSurface?
-    /// `quantizedImage` is what's on the screen, rather than a preview over it.
     var isShowingResult: Bool { preview == nil }
+    /// What the canvas shows
+    var picture: AnyObject? { preview ?? quantizedPicture }
+    /// The result for other apps, made when it's asked for
+    var quantizedImage: NSImage? {
+        guard completedOptions != nil else { return sourceImage }
+        return quantizedPNGData.flatMap(Quantizer.makeImage(fromPNG:)).map {
+            NSImage(cgImage: $0, size: .zero)
+        }
+    }
     var compareMode: Bool = false { didSet { if compareMode { showOriginal = false } } }
     /// A quantization is running, or a save is waiting for its data.
     var isBusy: Bool { quantizationTask != nil || isPreparingSave }
@@ -179,7 +188,7 @@ class DocumentModel {
             // 24-bit passthrough: show the original file as-is
             refinementTask?.cancel()
             quantizedPNGData = sourceFileData
-            quantizedImage = sourceImage
+            quantizedPicture = sourceCGImage
             resultStats = nil
             completedOptions = nil
             endPreview()
@@ -267,7 +276,7 @@ class DocumentModel {
     /// still carry their bitmap get a debounced maximum-effort re-encode.
     private func apply(_ recent: RecentResult) {
         let result = recent.result
-        quantizedImage = result.image
+        quantizedPicture = result.picture
         quantizedPNGData = result.pngData
         resultStats = QuantizationStats(paletteCount: result.paletteCount, quality: result.quality)
         completedOptions = recent.options

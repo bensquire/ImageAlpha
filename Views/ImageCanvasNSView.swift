@@ -1,5 +1,4 @@
 import AppKit
-import IOSurface
 import QuartzCore
 
 class ImageCanvasNSView: NSView {
@@ -53,20 +52,9 @@ class ImageCanvasNSView: NSView {
         backgroundRenderer = makeBackgroundRenderer(for: style, isDark: isDark)
     }
 
-    var displayImage: NSImage? {
-        didSet {
-            syncImageScale()
-            if zoomingToFill != 0 {
-                zoomToFill(scale: zoomingToFill)
-            }
-            updateImageLayer()
-        }
-    }
-
-    /// Shown over `displayImage` while there is one. A layer takes the surface
-    /// as it is (CALayer.h, `contents`); an 8 MP CGImage held the main thread
-    /// for 22 ms while Core Animation converted its colours.
-    var preview: IOSurface? {
+    /// The result or a preview of it, as the layer's contents. Its size in
+    /// points is the original's.
+    var picture: AnyObject? {
         didSet {
             updateImageLayer()
         }
@@ -74,7 +62,6 @@ class ImageCanvasNSView: NSView {
 
     var originalImage: NSImage? {
         didSet {
-            syncImageScale()
             imageOffset = .zero
             zoomToFill()
             updateImageLayer()
@@ -222,7 +209,7 @@ class ImageCanvasNSView: NSView {
     func zoomToFill(scale: CGFloat = 1.0) {
         zoomingToFill = scale
         // Always use originalImage size for consistency (same as repositionImageLayer)
-        guard let img = originalImage ?? displayImage else { return }
+        guard let img = originalImage else { return }
         let size = img.size
         let frameSize = frame.size
         guard frameSize.width > 0, frameSize.height > 0 else { return }
@@ -267,7 +254,7 @@ class ImageCanvasNSView: NSView {
     // MARK: - Image offset
 
     func limitImageOffset() {
-        guard let img = originalImage ?? displayImage else { return }
+        guard let img = originalImage else { return }
         let size = frame.size
         let imgSize = img.size
 
@@ -294,12 +281,11 @@ class ImageCanvasNSView: NSView {
     /// mirrors the original — so a newly loaded image can't split against the
     /// previous one. Geometry is owned by repositionImageLayer/updateSplitLayers.
     private func syncLayerContents() {
-        let showsOriginal = showOriginal || isPeeking
-        if let preview, !showsOriginal {
-            imageLayer.contents = preview
-        } else if let img = showsOriginal ? originalImage : displayImage {
-            var rect = NSRect(origin: .zero, size: img.size)
-            imageLayer.contents = img.cgImage(forProposedRect: &rect, context: nil, hints: nil)
+        if !showOriginal && !isPeeking {
+            imageLayer.contents = picture
+        } else if let original = originalImage {
+            var rect = NSRect(origin: .zero, size: original.size)
+            imageLayer.contents = original.cgImage(forProposedRect: &rect, context: nil, hints: nil)
         } else {
             imageLayer.contents = nil
         }
@@ -369,8 +355,8 @@ class ImageCanvasNSView: NSView {
 
     private func repositionImageLayer() {
         // Always use originalImage size for positioning so toggling showOriginal
-        // doesn't change zoom/position. Fall back to displayImage if no original.
-        guard let image = originalImage ?? displayImage else { return }
+        // doesn't change zoom/position.
+        guard let image = originalImage else { return }
         let imageSize = image.size
         let viewSize = bounds.size
 
@@ -391,7 +377,7 @@ class ImageCanvasNSView: NSView {
     }
 
     func pointIsInImage(_ point: NSPoint) -> Bool {
-        guard let image = displayImage ?? originalImage else { return false }
+        guard let image = originalImage else { return false }
         let imageSize = image.size
         let frameSize = frame.size
         let halfWidth = max(50, imageSize.width * currentZoom + 15) / 2

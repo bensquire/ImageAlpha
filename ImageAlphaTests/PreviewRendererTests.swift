@@ -11,19 +11,6 @@ struct PreviewRendererTests {
 
     private let srgb = CGColorSpace(name: CGColorSpace.sRGB)
 
-    /// The surface's pixels as premultiplied RGBA; it stores BGRA.
-    private func premultipliedRGBA(_ surface: IOSurface) -> [UInt8] {
-        surface.lock(options: .readOnly, seed: nil)
-        defer { surface.unlock(options: .readOnly, seed: nil) }
-        let bytes = surface.baseAddress.assumingMemoryBound(to: UInt8.self)
-        return (0..<surface.height).flatMap { y in
-            (0..<surface.width).flatMap { x -> [UInt8] in
-                let i = y * surface.bytesPerRow + x * 4
-                return [bytes[i + 2], bytes[i + 1], bytes[i], bytes[i + 3]]
-            }
-        }
-    }
-
     @Test func fewColorsAreDrawnExactly() async throws {
         // Arrange: no two pixels alike, so a flip or swapped channels would show
         let rgba: [UInt8] = [

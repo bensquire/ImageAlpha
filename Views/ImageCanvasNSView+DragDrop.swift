@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 extension ImageCanvasNSView {
 
-    var hasImage: Bool { displayImage != nil || originalImage != nil }
+    var hasImage: Bool { originalImage != nil }
 
     /// Within grabbing distance of the compare divider, where a click drags it.
     func isOnDivider(_ point: NSPoint) -> Bool {
@@ -246,7 +246,7 @@ extension ImageCanvasNSView: NSDraggingSource, NSFilePromiseProviderDelegate {
         provider.userInfo = promised
 
         let draggingItem = NSDraggingItem(pasteboardWriter: provider)
-        draggingItem.setDraggingFrame(imageLayer.frame, contents: displayImage ?? originalImage)
+        draggingItem.setDraggingFrame(imageLayer.frame, contents: picture)
 
         beginDraggingSession(with: [draggingItem], event: event, source: self)
     }

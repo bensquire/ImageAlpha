@@ -107,35 +107,21 @@ struct ImageCanvasNSViewTests {
         }
     }
 
-    // MARK: - Previews
+    // MARK: - The picture
 
-    @Test func thePreviewShowsInPlaceOfTheResult() throws {
+    @Test func theOriginalShowsOverThePicture() throws {
         // Arrange
         let view = try makeViewShowingImage()
-        view.displayImage = try makeImage(width: 100, height: 100)
-        let result = view.imageLayer.contents as AnyObject
-        let preview = try makeSurface()
-
-        // Act
-        view.preview = preview
-        let during = view.imageLayer.contents as AnyObject
-        view.preview = nil
-
-        // Assert
-        #expect(during === preview)
-        #expect(view.imageLayer.contents as AnyObject === result)
-    }
-
-    @Test func theOriginalShowsOverThePreview() throws {
-        // Arrange
-        let view = try makeViewShowingImage()
-        view.preview = try makeSurface()
+        view.picture = try makeSurface()
 
         // Act
         view.showOriginal = true
+        let during = try pixelWidth(of: view.imageLayer)
+        view.showOriginal = false
 
         // Assert
-        #expect(view.imageLayer.contents as AnyObject !== view.preview)
+        #expect(during == 100)
+        #expect(view.imageLayer.contents as AnyObject === view.picture)
     }
 
     // MARK: - Resizing
@@ -209,7 +195,7 @@ struct ImageCanvasNSViewTests {
     @Test func compareDrawsBothSidesAlikeAtFullSize() throws {
         // Arrange: at 1× the result is drawn unsmoothed
         let view = try makeViewShowingImage()
-        view.displayImage = try makeImage(width: 100, height: 100)
+        view.picture = try makeSurface()
         view.splitPosition = 0.5
 
         // Act
@@ -222,9 +208,9 @@ struct ImageCanvasNSViewTests {
     }
 
     @Test func middleButtonShowsTheOriginalWhileHeld() throws {
-        // Arrange: told apart by width, the original 100 and the result 50
+        // Arrange
         let view = try makeViewShowingImage()
-        view.displayImage = try makeImage(width: 50, height: 50)
+        view.picture = try makeSurface()
 
         // Act
         view.otherMouseDown(with: try middleButtonEvent(.otherMouseDown))
@@ -233,13 +219,13 @@ struct ImageCanvasNSViewTests {
 
         // Assert
         #expect(held == 100)
-        #expect(try pixelWidth(of: view.imageLayer) == 50)
+        #expect(view.imageLayer.contents as AnyObject === view.picture)
     }
 
     @Test func middleButtonLeavesShowOriginalOn() throws {
         // Arrange
         let view = try makeViewShowingImage()
-        view.displayImage = try makeImage(width: 50, height: 50)
+        view.picture = try makeSurface()
         view.showOriginal = true
 
         // Act

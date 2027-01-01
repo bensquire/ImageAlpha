@@ -1,5 +1,4 @@
 import CoreGraphics
-import CoreVideo
 import IOSurface
 import Metal
 
@@ -70,16 +69,10 @@ actor PreviewRenderer {
         let width = cgImage.width
         let height = cgImage.height
         guard let queue = Self.queue, let pipeline = Self.pipeline,
-            width <= IOSurfaceGetPropertyMaximum(kIOSurfaceWidth),
-            height <= IOSurfaceGetPropertyMaximum(kIOSurfaceHeight),
+            let surface = Quantizer.makeSurface(width: width, height: height),
             let pixels = pixels(of: cgImage, on: queue.device),
-            let palette = try? Self.samplePalette(of: pixels, count: width * height, options: options),
-            let surface = IOSurface(properties: [
-                .width: width, .height: height, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
-            ]),
-            let srgb = Quantizer.srgb?.copyPropertyList()
+            let palette = try? Self.samplePalette(of: pixels, count: width * height, options: options)
         else { return nil }
-        surface.setAttachment(srgb, forKey: kIOSurfaceColorSpace as String)
 
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
@@ -142,12 +135,5 @@ actor PreviewRenderer {
     /// none, the photo's sky had bands the result doesn't.
     private static func ditherSpread(forPaletteCount count: Int) -> Float {
         0.16 / cbrt(Float(count))
-    }
-}
-
-extension IndexedPNGEncoder.PaletteEntry {
-    fileprivate var premultiplied: SIMD4<Float> {
-        let opacity = Float(alpha) / 255
-        return SIMD4(SIMD3(Float(red), Float(green), Float(blue)) / 255 * opacity, opacity)
     }
 }

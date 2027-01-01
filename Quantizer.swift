@@ -1,6 +1,8 @@
 import Accelerate
-import AppKit
 import CoreGraphics
+import CoreVideo
+import IOSurface
+import ImageIO
 
 struct QuantizationOptions: Equatable {
     /// libimagequant's speed, 1 (slowest, best) to 10; Preferences falls back to this.
@@ -15,7 +17,8 @@ struct QuantizationOptions: Equatable {
 }
 
 struct QuantizationResult {
-    var image: NSImage
+    /// What a layer shows as its contents
+    var picture: AnyObject
     var pngData: Data
     /// Input for re-encoding pngData without quantizing again; cleared (to
     /// free the pixel buffer) once the maximum-effort encode has run.
@@ -33,6 +36,7 @@ enum QuantizationError: Error, LocalizedError {
     case failedToRemap(liq_error)
     case failedToGetPixelData
     case failedToCreatePNG
+    case failedToCreatePicture
 
     var errorDescription: String? {
         switch self {
@@ -42,6 +46,7 @@ enum QuantizationError: Error, LocalizedError {
         case .failedToRemap(let e): return "Remapping failed (\(e.rawValue))"
         case .failedToGetPixelData: return "Failed to get pixel data from image"
         case .failedToCreatePNG: return "Failed to create PNG data"
+        case .failedToCreatePicture: return "Failed to create the image to show"
         }
     }
 }
@@ -140,17 +145,13 @@ actor Quantizer {
             throw QuantizationError.failedToCreatePNG
         }
 
-        guard
-            let nsImage = Self.makeDisplayImage(
-                palette: paletteEntries, indices: indices, width: width, height: height
-            )
-        else {
-            throw QuantizationError.failedToCreatePNG
+        guard let picture = Self.makePicture(of: bitmap) else {
+            throw QuantizationError.failedToCreatePicture
         }
 
         let measuredQuality = liq_get_quantization_quality(result)
         return QuantizationResult(
-            image: nsImage,
+            picture: picture,
             pngData: pngData,
             bitmap: bitmap,
             paletteCount: paletteEntries.count,
@@ -278,55 +279,93 @@ actor Quantizer {
         _, _ in Task.isCancelled ? 0 : 1
     }
 
-    /// Expands palette + indices into an RGBA CGImage for on-screen display.
-    private static func makeDisplayImage(
-        palette: [IndexedPNGEncoder.PaletteEntry],
-        indices: [UInt8],
-        width: Int,
-        height: Int
-    ) -> NSImage? {
-        // Each colour as the four bytes of a pixel. vImage looks up floats, and "It is okay to use
-        // this to convert Planar8 data to other 32 bit types as well" (vImage's Transform.h).
+    /// For a layer to show as it is, with colours in sRGB: a 12 MP CGImage holds the main thread for
+    /// 36 ms while Core Animation converts it, and a surface for 0.2. nil when it's too large for one.
+    static func makeSurface(width: Int, height: Int) -> IOSurface? {
+        guard width <= IOSurfaceGetPropertyMaximum(kIOSurfaceWidth),
+            height <= IOSurfaceGetPropertyMaximum(kIOSurfaceHeight),
+            let surface = IOSurface(properties: [
+                .width: width, .height: height, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+            ]),
+            let srgb = srgb?.copyPropertyList()
+        else { return nil }
+        surface.setAttachment(srgb, forKey: kIOSurfaceColorSpace as String)
+        return surface
+    }
+
+    /// The result for the screen: a surface, or a CGImage when it's too large for one.
+    static func makePicture(of bitmap: IndexedBitmap) -> AnyObject? {
+        if let surface = makeSurface(width: bitmap.width, height: bitmap.height) {
+            surface.lock(options: [], seed: nil)
+            defer { surface.unlock(options: [], seed: nil) }
+            let isDrawn = draw(bitmap, into: surface.baseAddress, rowBytes: surface.bytesPerRow)
+            return isDrawn ? surface : nil
+        }
+
+        var pixels = Data(count: bitmap.width * bitmap.height * 4)
+        let isDrawn = pixels.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            draw(bitmap, into: bytes.baseAddress, rowBytes: bitmap.width * 4)
+        }
+        guard isDrawn else { return nil }
+        return makeImage(
+            of: pixels, width: bitmap.width, height: bitmap.height,
+            layout: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+    }
+
+    /// A PNG of ours as an image that isn't premultiplied, as `makePicture`'s is, because that loses the
+    /// colour of nearly transparent pixels. ImageIO's own keeps the palette, and a TIFF made from it
+    /// has lost the sRGB profile.
+    static func makeImage(fromPNG data: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+            let decoded = CGImageSourceCreateImageAtIndex(source, 0, nil)
+        else { return nil }
+        var pixels = Data(count: decoded.width * decoded.height * 4)
+        let isRead = pixels.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            bytes.baseAddress.map { readStraightRGBA(decoded, into: $0) } ?? false
+        }
+        guard isRead else { return nil }
+        return makeImage(
+            of: pixels, width: decoded.width, height: decoded.height, layout: CGImageAlphaInfo.last.rawValue)
+    }
+
+    private static func makeImage(of pixels: Data, width: Int, height: Int, layout: UInt32) -> CGImage? {
+        guard let srgb, let provider = CGDataProvider(data: pixels as CFData) else { return nil }
+        return CGImage(
+            width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+            space: srgb, bitmapInfo: CGBitmapInfo(rawValue: layout), provider: provider, decode: nil,
+            shouldInterpolate: false, intent: .defaultIntent)
+    }
+
+    /// Writes each pixel's colour as premultiplied BGRA, which is what a layer takes.
+    private static func draw(
+        _ bitmap: IndexedBitmap, into pixels: UnsafeMutableRawPointer?, rowBytes: Int
+    ) -> Bool {
+        // vImage looks up floats, and "It is okay to use this to convert Planar8 data to other 32 bit
+        // types as well" (vImage's Transform.h).
         var colors = [Float](repeating: 0, count: 256)
-        for (index, color) in palette.enumerated() {
-            colors[index] = withUnsafeBytes(of: (color.red, color.green, color.blue, color.alpha)) {
+        for (index, entry) in bitmap.palette.enumerated() {
+            let color = SIMD4<UInt8>(entry.premultiplied * 255, rounding: .toNearestOrEven)
+            colors[index] = withUnsafeBytes(of: (color.z, color.y, color.x, color.w)) {
                 $0.loadUnaligned(as: Float.self)
             }
         }
-        var outputPixels = Data(count: indices.count * 4)
-        let error = indices.withUnsafeBytes { (indices: UnsafeRawBufferPointer) in
-            outputPixels.withUnsafeMutableBytes { (pixels: UnsafeMutableRawBufferPointer) in
-                let (height, columns) = (vImagePixelCount(height), vImagePixelCount(width))
-                var source = vImage_Buffer(
-                    data: UnsafeMutableRawPointer(mutating: indices.baseAddress),
-                    height: height, width: columns, rowBytes: width)
-                var destination = vImage_Buffer(
-                    data: pixels.baseAddress, height: height, width: columns, rowBytes: width * 4)
-                return vImageLookupTable_Planar8toPlanarF(
-                    &source, &destination, colors, vImage_Flags(kvImageNoFlags))
-            }
+        let (height, width) = (vImagePixelCount(bitmap.height), vImagePixelCount(bitmap.width))
+        let error = bitmap.pixels.withUnsafeBytes { (indices: UnsafeRawBufferPointer) in
+            var source = vImage_Buffer(
+                data: UnsafeMutableRawPointer(mutating: indices.baseAddress),
+                height: height, width: width, rowBytes: bitmap.width)
+            var destination = vImage_Buffer(data: pixels, height: height, width: width, rowBytes: rowBytes)
+            return vImageLookupTable_Planar8toPlanarF(
+                &source, &destination, colors, vImage_Flags(kvImageNoFlags))
         }
+        return error == kvImageNoError
+    }
+}
 
-        // sRGB, like the palette it shows, so the screen matches the saved file.
-        guard error == kvImageNoError, let srgb,
-            let dataProvider = CGDataProvider(data: outputPixels as CFData),
-            let outputCGImage = CGImage(
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bitsPerPixel: 32,
-                bytesPerRow: width * 4,
-                space: srgb,
-                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
-                provider: dataProvider,
-                decode: nil,
-                shouldInterpolate: false,
-                intent: .defaultIntent
-            )
-        else {
-            return nil
-        }
-
-        return NSImage(cgImage: outputCGImage, size: NSSize(width: width, height: height))
+extension IndexedPNGEncoder.PaletteEntry {
+    /// Red, green, blue and alpha, each from 0 to 1
+    var premultiplied: SIMD4<Float> {
+        let opacity = Float(alpha) / 255
+        return SIMD4(SIMD3(Float(red), Float(green), Float(blue)) / 255 * opacity, opacity)
     }
 }

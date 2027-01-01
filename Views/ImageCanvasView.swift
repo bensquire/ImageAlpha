@@ -28,17 +28,8 @@ struct ImageCanvasView: NSViewRepresentable {
             nsView.splitPosition = wantSplit
         }
 
-        // In 24-bit passthrough quantizedImage is sourceImage itself, and it is
-        // shown like any result; syncImageScale copying its own scale is a no-op.
-        if !model.showOriginal,
-            let qi = model.quantizedImage,
-            nsView.displayImage !== qi
-        {
-            nsView.displayImage = qi
-        }
-
-        if nsView.preview !== model.preview {
-            nsView.preview = model.preview
+        if nsView.picture !== model.picture {
+            nsView.picture = model.picture
         }
 
         if nsView.originalImage !== model.sourceImage {

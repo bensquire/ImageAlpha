@@ -41,9 +41,11 @@ The cost is in a few places, and they are written for the machine:
   found, rather than 14. So it runs off the main actor, 400 ms after the result
   settles, and a save asks for it directly through `finalPNGData()`.
 - **The canvas.** Layer-hosting, with the background as a layer, so panning
-  moves layers rather than redrawing. A preview is an `IOSurface` the layer
-  shows as it is; converting an 8 MP `CGImage`'s colours held the main thread
-  for 22 ms.
+  moves layers rather than redrawing. Results and previews are `IOSurface`s,
+  which a layer shows as they are. As a `CGImage`, a 12 MP result held the main
+  thread for 42 ms while its colours were converted, where it's now 8; the
+  background thumbnails show the same surface, since any one of them asking for
+  a `CGImage` brings all of that back.
 
 Everything else is written for the reader. Which is which is decided by
 measuring — on a large image, before and after, with the figures in the commit

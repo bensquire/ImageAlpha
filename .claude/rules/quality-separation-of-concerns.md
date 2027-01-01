@@ -40,7 +40,7 @@ layer.
 
 ```swift
 // ImageCanvasView.updateNSView
-nsView.displayImage = model.numberOfColors > 256 ? model.sourceImage : model.quantizedImage
+nsView.picture = model.numberOfColors > 256 ? model.sourceCGImage : model.quantizedPicture
 ```
 
 **Correct (the model states the rule; the view shows the result):**
@@ -52,5 +52,5 @@ var effectiveOptions: QuantizationOptions? {
     …
 }
 // ImageCanvasView.updateNSView
-nsView.displayImage = model.quantizedImage   // the source itself, in passthrough
+nsView.picture = model.quantizedPicture   // the source itself, in passthrough
 ```

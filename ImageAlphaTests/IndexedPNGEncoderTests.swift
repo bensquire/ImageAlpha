@@ -61,6 +61,19 @@ func makeSurface() throws -> IOSurface {
     try #require(IOSurface(properties: [.width: 1, .height: 1, .bytesPerElement: 4]))
 }
 
+/// The surface's pixels as premultiplied RGBA; it stores BGRA.
+func premultipliedRGBA(_ surface: IOSurface) -> [UInt8] {
+    surface.lock(options: .readOnly, seed: nil)
+    defer { surface.unlock(options: .readOnly, seed: nil) }
+    let bytes = surface.baseAddress.assumingMemoryBound(to: UInt8.self)
+    return (0..<surface.height).flatMap { y in
+        (0..<surface.width).flatMap { x -> [UInt8] in
+            let i = y * surface.bytesPerRow + x * 4
+            return [bytes[i + 2], bytes[i + 1], bytes[i], bytes[i + 3]]
+        }
+    }
+}
+
 /// A width×height gradient with far more unique colors than any palette
 /// (channel values wrap round every 64 pixels).
 func makeGradientImage(width: Int, height: Int) throws -> CGImage {

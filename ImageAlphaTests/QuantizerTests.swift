@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import IOSurface
 import ImageIO
 import Testing
 
@@ -176,17 +177,70 @@ struct QuantizerTests {
             "expected ≈(200, 100, 50), got \(entry)")
     }
 
-    @Test func displayImageIsTaggedSRGB() async throws {
-        // Arrange
-        let image = try makeImage(width: 8, height: 8, colors: [[255, 0, 0]])
-        let quantizer = Quantizer()
+    // MARK: - On the screen
+
+    /// One colour at every alpha, a pixel of each
+    private func makeEveryAlpha(width: Int, height: Int) -> IndexedBitmap {
+        let palette = (0..<256).map {
+            IndexedPNGEncoder.PaletteEntry(red: 200, green: 100, blue: 50, alpha: UInt8($0))
+        }
+        let pixels = (0..<(width * height)).map { UInt8($0 % 256) }
+        return IndexedBitmap(width: width, height: height, palette: palette, pixels: pixels, density: nil)
+    }
+
+    @Test func thePictureHasTheSavedPixelsPremultiplied() throws {
+        // Arrange: 5 pixels across, so a surface has padding after each row
+        let bitmap = makeEveryAlpha(width: 5, height: 52)
 
         // Act
-        let result = try await quantizer.quantize(cgImage: image, options: QuantizationOptions())
+        let surface = try #require(Quantizer.makePicture(of: bitmap) as? IOSurface)
 
         // Assert
-        let displayed = try #require(result.image.cgImage(forProposedRect: nil, context: nil, hints: nil))
-        #expect(displayed.colorSpace?.name == CGColorSpace.sRGB)
+        let expected = bitmap.pixels.flatMap { alpha in
+            [200, 100, 50, 255].map { UInt8((Double($0) * Double(alpha) / 255).rounded()) }
+        }
+        #expect(surface.bytesPerRow > 20)
+        #expect(premultipliedRGBA(surface) == expected)
+    }
+
+    @Test func thePictureIsTaggedSRGB() throws {
+        // Act
+        let surface = try #require(
+            Quantizer.makePicture(of: makeEveryAlpha(width: 4, height: 4)) as? IOSurface)
+
+        // Assert
+        let space = try #require(surface.attachment(forKey: kIOSurfaceColorSpace as String))
+        #expect(CGColorSpace(propertyListPlist: space as CFPropertyList)?.name == CGColorSpace.sRGB)
+    }
+
+    @Test func aResultTooLargeForASurfaceStillHasAPicture() throws {
+        // Arrange
+        let width = IOSurfaceGetPropertyMaximum(kIOSurfaceWidth) + 1
+
+        // Act
+        let picture = try #require(Quantizer.makePicture(of: makeEveryAlpha(width: width, height: 1)))
+
+        // Assert: the last of the first 256 is opaque, and its bytes are in BGRA order
+        try #require(CFGetTypeID(picture) == CGImage.typeID)
+        let image = unsafeDowncast(picture, to: CGImage.self)
+        let bytes = try #require(image.dataProvider?.data as Data?)
+        #expect(image.width == width)
+        #expect(Array(bytes[1020..<1024]) == [50, 100, 200, 255])
+    }
+
+    @Test func theImageForOtherAppsKeepsFaintColors() throws {
+        // Arrange
+        let bitmap = makeEveryAlpha(width: 16, height: 16)
+        let png = try #require(IndexedPNGEncoder.encode(bitmap))
+
+        // Act
+        let image = try #require(Quantizer.makeImage(fromPNG: png))
+
+        // Assert: premultiplied, alpha 1 would have left nothing of 200, 100, 50
+        let bytes = try #require(image.dataProvider?.data as Data?)
+        #expect(Array(bytes[4..<8]) == [200, 100, 50, 1])
+        #expect(image.alphaInfo == .last)
+        #expect(image.colorSpace?.name == CGColorSpace.sRGB)
     }
 
     // MARK: - Options

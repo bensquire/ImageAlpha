@@ -1,5 +1,6 @@
 import AppKit
 import IOSurface
+import SwiftUI
 import Testing
 
 @testable import ImageAlpha
@@ -109,6 +110,37 @@ struct DocumentModelTests {
         #expect(uniqueColors(in: try #require(DecodedImage(pngData: data)).rgba).count <= 4)
     }
 
+    @MainActor @Test func twentyFourBitShowsAndCopiesTheOriginal() async throws {
+        // Arrange
+        let model = try await makeModelShowingGradient()
+
+        // Act
+        model.numberOfColors = 257
+        _ = try await model.currentPNGData()
+
+        // Assert
+        #expect(model.picture === model.sourceCGImage)
+        #expect(model.quantizedImage === model.sourceImage)
+    }
+
+    // MARK: - Thumbnails
+
+    @MainActor @Test func aThumbnailLeavesClicksToItsButton() async throws {
+        // Arrange
+        let model = try await makeModelShowingGradient()
+        let view = NSHostingView(rootView: BackgroundGridView(model: model).frame(width: 240))
+        view.frame.size = view.fittingSize
+        let window = NSWindow(contentRect: view.frame, styleMask: [], backing: .buffered, defer: false)
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+
+        // Act: in the middle of the first of four across
+        let hit = view.hitTest(NSPoint(x: 30, y: 22))
+
+        // Assert: SwiftUI's own view, which finds the button, not the picture's
+        #expect(hit === view)
+    }
+
     // MARK: - Previews
 
     @MainActor @Test func aPreviewShowsUntilTheResultIsIn() async throws {
@@ -120,13 +152,13 @@ struct DocumentModelTests {
         // Act
         model.numberOfColors = 4
         await model.previewTask?.value
-        let during = (preview: model.preview, status: model.statusMessage)
+        let during = (picture: model.picture, status: model.statusMessage)
         _ = try await model.currentPNGData()
 
         // Assert: nor does the status give the last result's size meanwhile
-        #expect(during.preview === surface)
+        #expect(during.picture === surface)
         #expect(during.status.hasSuffix("Quantized: …"), "status: \(during.status)")
-        #expect(model.preview == nil)
+        #expect(model.picture !== surface)
         #expect(model.statusMessage.contains("Quantized: 4 colors"), "status: \(model.statusMessage)")
     }
 
@@ -190,10 +222,10 @@ struct DocumentModelTests {
         for colors in 10..<60 where !landed {
             model.numberOfColors = colors
             await model.parameterTask?.value
-            let previous = model.quantizedImage
+            let previous = model.quantizedPicture
             model.numberOfColors = colors + 100
-            while model.parameterTask != nil && model.quantizedImage === previous { await Task.yield() }
-            landed = model.quantizedImage !== previous
+            while model.parameterTask != nil && model.quantizedPicture === previous { await Task.yield() }
+            landed = model.quantizedPicture !== previous
         }
 
         // Assert: or the picture would jump back to it for a moment

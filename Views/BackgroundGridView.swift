@@ -16,7 +16,7 @@ struct BackgroundGridView: View {
                 } label: {
                     BackgroundThumbnailView(
                         style: style,
-                        image: model.quantizedImage ?? model.sourceImage,
+                        picture: model.quantizedPicture ?? model.sourceCGImage,
                         isSelected: isSelected
                     )
                 }
@@ -30,18 +30,14 @@ struct BackgroundGridView: View {
 
 struct BackgroundThumbnailView: View {
     let style: BackgroundStyle
-    let image: NSImage?
+    let picture: AnyObject?
     let isSelected: Bool
 
     var body: some View {
         ZStack {
             backgroundView(for: style)
-            if let image = image {
-                Image(nsImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .padding(2)
-            }
+            PictureView(picture: picture)
+                .padding(2)
         }
         .frame(minWidth: 30, minHeight: 30)
         .aspectRatio(1.3, contentMode: .fit)
@@ -68,6 +64,39 @@ struct BackgroundThumbnailView: View {
             }
         }
     }
+}
+
+/// SwiftUI's Image takes no surface, and given an image of its own for each
+/// result it has the colours converted on the main thread.
+private struct PictureView: NSViewRepresentable {
+    let picture: AnyObject?
+
+    func makeNSView(context: Context) -> PictureNSView { PictureNSView() }
+
+    func updateNSView(_ nsView: PictureNSView, context: Context) {
+        if nsView.picture !== picture { nsView.picture = picture }
+    }
+}
+
+private final class PictureNSView: NSView {
+    var picture: AnyObject? { didSet { needsDisplay = true } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsPlacement = .scaleProportionallyToFit
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        layer?.contents = picture
+    }
+
+    /// The button around it takes the clicks.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 struct CheckerboardSwiftUIView: View {
